@@ -1,0 +1,624 @@
+// =============================================================================
+//  Leftry — Sistema de Información Web para la comercialización de excedentes
+//  alimentarios del sector HORECA (Managua, Nicaragua)
+//  Modelo físico de datos · PostgreSQL 18 · Prisma ORM 7
+// =============================================================================
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// -----------------------------------------------------------------------------
+//  ENUMERACIONES (TD_ = tipo de dato, TE_ = tipo de estado)
+// -----------------------------------------------------------------------------
+
+enum TD_Rol {
+  CONSUMIDOR
+  REPRESENTANTE
+  ENCARGADO
+  ADMIN
+
+  @@map("td_rol")
+}
+
+enum TE_Cuenta {
+  PENDIENTE_ACTIVACION
+  ACTIVA
+  BLOQUEADA
+  SUSPENDIDA
+
+  @@map("te_cuenta")
+}
+
+enum TE_Comercio {
+  PENDIENTE_VALIDACION
+  ACTIVO
+  RECHAZADO
+  SUSPENDIDO
+
+  @@map("te_comercio")
+}
+
+enum TD_Sede {
+  CASA_MATRIZ
+  SUCURSAL
+
+  @@map("td_sede")
+}
+
+enum TE_Establecimiento {
+  ACTIVO
+  SUSPENDIDO
+
+  @@map("te_establecimiento")
+}
+
+enum TD_Alergeno {
+  GLUTEN
+  LACTEOS
+  MANI
+  MARISCOS
+  HUEVO
+  SOYA
+  NUECES
+  OTRO
+
+  @@map("td_alergeno")
+}
+
+enum TE_Publicacion {
+  ACTIVA
+  PAUSADA
+  AGOTADA
+  EXPIRADA
+  SUSPENDIDA
+  CANCELADA
+
+  @@map("te_publicacion")
+}
+
+enum TE_Pedido {
+  PENDIENTE_RETIRO
+  ENTREGADA
+  CANCELADA_USUARIO
+  CANCELADA_COMERCIO
+  NO_RETIRADA
+  EN_INCIDENCIA
+  NO_ENTREGADA
+
+  @@map("te_pedido")
+}
+
+enum TE_Incidencia {
+  ABIERTA
+  EN_REVISION
+  CERRADA
+
+  @@map("te_incidencia")
+}
+
+enum TD_Resultado_Incidencia {
+  SIN_PENALIZACION
+  PENALIZAR_COMERCIO
+  PENALIZAR_CONSUMIDOR
+
+  @@map("td_resultado_incidencia")
+}
+
+enum TD_Origen_Incidencia {
+  COMERCIO
+  CONSUMIDOR
+
+  @@map("td_origen_incidencia")
+}
+
+enum TD_Prioridad {
+  BAJA
+  MEDIA
+  ALTA
+
+  @@map("td_prioridad")
+}
+
+enum TD_Notificacion {
+  NUEVO_PEDIDO
+  PEDIDO_CANCELADO_COMERCIO
+  PEDIDO_ENTREGADO
+  CUENTA_SUSPENDIDA
+  COMERCIO_SUSPENDIDO
+  INCIDENCIA_RESUELTA
+  RESENA_RESPONDIDA
+  RESENA_MODERADA
+
+  @@map("td_notificacion")
+}
+
+enum TE_Resena {
+  PUBLICADA
+  OCULTA
+
+  @@map("te_resena")
+}
+
+enum TD_Motivo_Reporte {
+  LENGUAJE_OFENSIVO
+  INFORMACION_FALSA
+  CONTENIDO_NO_RELACIONADO
+
+  @@map("td_motivo_reporte")
+}
+
+enum TE_Reporte {
+  PENDIENTE
+  ATENDIDO
+
+  @@map("te_reporte")
+}
+
+enum TD_Token {
+  VERIFICAR_CORREO
+  RECUPERAR_CONTRASENA
+
+  @@map("td_token")
+}
+
+// -----------------------------------------------------------------------------
+//  MÓDULO: AUTENTICACIÓN, ROLES Y PERFILES
+// -----------------------------------------------------------------------------
+
+model Persona {
+  id_persona      String    @id @default(uuid()) @db.Uuid
+  nombre_completo String    @db.VarChar(150)
+  cedula          String?   @unique @db.VarChar(17)
+  telefono        String    @db.VarChar(8)
+  fecha_nac       DateTime? @db.Date
+
+  usuario Usuario?
+
+  @@map("persona")
+}
+
+/// Usuario hereda de Persona: id_usuario es PK y a la vez FK -> persona.id_persona
+model Usuario {
+  id_usuario           String    @id @db.Uuid
+  correo               String    @unique @db.VarChar(120)
+  contrasena_hash      String    @db.VarChar(255)
+  rol                  TD_Rol    @default(CONSUMIDOR)
+  estado_cuenta        TE_Cuenta @default(PENDIENTE_ACTIVACION)
+  intentos_fallidos    Int       @default(0)
+  bloqueado_hasta      DateTime? @db.Timestamptz(6)
+  suspendido_hasta     DateTime? @db.Timestamptz(6)
+  direccion_referencia String?   @db.Text
+  acepto_terminos_at   DateTime  @db.Timestamptz(6)
+  version_terminos     String    @db.VarChar(10)
+  fecha_registro       DateTime  @default(now()) @db.Timestamptz(6)
+  ultima_sesion        DateTime? @db.Timestamptz(6)
+
+  persona Persona @relation(fields: [id_usuario], references: [id_persona], onDelete: Cascade)
+
+  comercios_representados  Comercio[]             @relation("ComercioRepresentante")
+  establecimientos_a_cargo Establecimiento[]      @relation("EstablecimientoEncargado")
+  preferencias             PreferenciaCategoria[]
+  pedidos                  Pedido[]
+  cambios_pedido           HistorialPedido[]
+  cambios_publicacion      HistorialPublicacion[]
+  incidencias_reportadas   Incidencia[]           @relation("IncidenciaReportadaPor")
+  incidencias_resueltas    Incidencia[]           @relation("IncidenciaResueltaPor")
+  notificaciones           Notificacion[]
+  resenas                  Resena[]               @relation("ResenaAutor")
+  resenas_moderadas        Resena[]               @relation("ResenaModerador")
+  reportes_resena          ReporteResena[]
+  sesiones                 Sesion[]
+  tokens_verificacion      TokenVerificacion[]
+
+  @@index([rol])
+  @@map("usuario")
+}
+
+/// Tabla técnica (no aparece en el diagrama): sesiones JWT con refresh token
+model Sesion {
+  id_sesion          String   @id @default(uuid()) @db.Uuid
+  id_usuario         String   @db.Uuid
+  refresh_token_hash String   @db.VarChar(255)
+  dispositivo        String?  @db.VarChar(150)
+  ip                 String?  @db.VarChar(45)
+  fecha_creacion     DateTime @default(now()) @db.Timestamptz(6)
+  expira_at          DateTime @db.Timestamptz(6)
+  revocada           Boolean  @default(false)
+
+  usuario Usuario @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
+
+  @@index([id_usuario])
+  @@map("sesion")
+}
+
+/// Tabla técnica (no aparece en el diagrama): activación de cuenta y recuperación de contraseña
+model TokenVerificacion {
+  id_token       String   @id @default(uuid()) @db.Uuid
+  id_usuario     String   @db.Uuid
+  tipo           TD_Token
+  token_hash     String   @db.VarChar(255)
+  expira_at      DateTime @db.Timestamptz(6)
+  usado          Boolean  @default(false)
+  fecha_creacion DateTime @default(now()) @db.Timestamptz(6)
+
+  usuario Usuario @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
+
+  @@index([id_usuario, tipo])
+  @@map("token_verificacion")
+}
+
+model PreferenciaCategoria {
+  id_usuario            String   @db.Uuid
+  id_categoria_producto Int
+  fecha_registro        DateTime @default(now()) @db.Timestamptz(6)
+
+  usuario   Usuario           @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
+  categoria CategoriaProducto @relation(fields: [id_categoria_producto], references: [id_categoria_producto], onDelete: Restrict)
+
+  @@id([id_usuario, id_categoria_producto])
+  @@map("preferencia_categoria")
+}
+
+model Notificacion {
+  id_notificacion String          @id @default(uuid()) @db.Uuid
+  id_usuario      String          @db.Uuid
+  id_pedido       String?         @db.Uuid
+  tipo            TD_Notificacion
+  titulo          String          @db.VarChar(120)
+  mensaje         String          @db.Text
+  leida           Boolean         @default(false)
+  fecha_creacion  DateTime        @default(now()) @db.Timestamptz(6)
+
+  usuario Usuario @relation(fields: [id_usuario], references: [id_usuario], onDelete: Cascade)
+  pedido  Pedido? @relation(fields: [id_pedido], references: [id_pedido], onDelete: SetNull)
+
+  @@index([id_usuario, leida])
+  @@map("notificacion")
+}
+
+// -----------------------------------------------------------------------------
+//  MÓDULO: COMERCIOS, ESTABLECIMIENTOS Y UBICACIÓN
+// -----------------------------------------------------------------------------
+
+model CategoriaComercio {
+  id_categoria_comercio Int      @id @default(autoincrement())
+  nombre_categoria      String   @unique @db.VarChar(60)
+  estado                Boolean  @default(true)
+  fecha_creacion        DateTime @default(now()) @db.Timestamptz(6)
+
+  comercios Comercio[]
+
+  @@map("categoria_comercio")
+}
+
+model Comercio {
+  id_comercio           String      @id @default(uuid()) @db.Uuid
+  id_categoria_comercio Int
+  id_representante      String      @db.Uuid
+  nombre_comercio       String      @db.VarChar(120)
+  razon_social          String      @unique @db.VarChar(150)
+  ruc                   String      @unique @db.VarChar(17)
+  correo_contacto       String      @unique @db.VarChar(120)
+  telefono_contacto     String      @db.VarChar(8)
+  logo_url              String?     @db.VarChar(255)
+  estado                TE_Comercio @default(PENDIENTE_VALIDACION)
+  motivo_estado         String?     @db.Text
+  fecha_cambio_estado   DateTime?   @db.Timestamptz(6)
+
+  categoria        CategoriaComercio @relation(fields: [id_categoria_comercio], references: [id_categoria_comercio], onDelete: Restrict)
+  representante    Usuario           @relation("ComercioRepresentante", fields: [id_representante], references: [id_usuario], onDelete: Restrict)
+  establecimientos Establecimiento[]
+
+  @@index([estado])
+  @@index([id_representante])
+  @@map("comercio")
+}
+
+model Departamento {
+  id_departamento     Int      @id @default(autoincrement())
+  nombre_departamento String   @unique @db.VarChar(60)
+  estado              Boolean  @default(true)
+  fecha_creacion      DateTime @default(now()) @db.Timestamptz(6)
+
+  municipios Municipio[]
+
+  @@map("departamento")
+}
+
+model Municipio {
+  id_municipio     Int      @id @default(autoincrement())
+  id_departamento  Int
+  nombre_municipio String   @db.VarChar(60)
+  estado           Boolean  @default(true)
+  fecha_creacion   DateTime @default(now()) @db.Timestamptz(6)
+
+  departamento     Departamento      @relation(fields: [id_departamento], references: [id_departamento], onDelete: Restrict)
+  establecimientos Establecimiento[]
+
+  @@unique([id_departamento, nombre_municipio])
+  @@map("municipio")
+}
+
+model Establecimiento {
+  id_establecimiento     String             @id @default(uuid()) @db.Uuid
+  id_comercio            String             @db.Uuid
+  id_encargado           String             @db.Uuid
+  id_municipio           Int
+  nombre_establecimiento String             @db.VarChar(120)
+  tipo_sede              TD_Sede
+  descripcion            String?            @db.Text
+  telefono_contacto      String             @db.VarChar(8)
+  portada_url            String?            @db.VarChar(255)
+  direccion              String             @db.Text
+  latitud                Decimal            @db.Decimal(9, 6)
+  longitud               Decimal            @db.Decimal(9, 6)
+  estado                 TE_Establecimiento @default(ACTIVO)
+
+  comercio  Comercio                 @relation(fields: [id_comercio], references: [id_comercio], onDelete: Restrict)
+  encargado Usuario                  @relation("EstablecimientoEncargado", fields: [id_encargado], references: [id_usuario], onDelete: Restrict)
+  municipio Municipio                @relation(fields: [id_municipio], references: [id_municipio], onDelete: Restrict)
+  horarios  HorarioEstablecimiento[]
+  productos Producto[]
+  resenas   Resena[]
+
+  @@index([id_comercio])
+  @@index([id_encargado])
+  @@index([id_municipio])
+  @@map("establecimiento")
+}
+
+model HorarioEstablecimiento {
+  id_horario         String   @id @default(uuid()) @db.Uuid
+  id_establecimiento String   @db.Uuid
+  dia_semana         Int      @db.SmallInt // 0 = domingo … 6 = sábado
+  hora_apertura      DateTime @db.Time(0)
+  hora_cierre        DateTime @db.Time(0)
+  activo             Boolean  @default(true)
+
+  establecimiento Establecimiento @relation(fields: [id_establecimiento], references: [id_establecimiento], onDelete: Cascade)
+
+  @@index([id_establecimiento, dia_semana])
+  @@map("horario_establecimiento")
+}
+
+// -----------------------------------------------------------------------------
+//  MÓDULO: PUBLICACIÓN Y GESTIÓN DE INVENTARIO
+// -----------------------------------------------------------------------------
+
+model CategoriaProducto {
+  id_categoria_producto Int      @id @default(autoincrement())
+  nombre_categoria      String   @unique @db.VarChar(60)
+  descripcion           String?  @db.Text
+  icono_url             String?  @db.VarChar(255)
+  estado                Boolean  @default(true)
+  fecha_registro        DateTime @default(now()) @db.Timestamptz(6)
+
+  productos    Producto[]
+  preferencias PreferenciaCategoria[]
+
+  @@map("categoria_producto")
+}
+
+model Producto {
+  id_producto           String        @id @default(uuid()) @db.Uuid
+  id_establecimiento    String        @db.Uuid
+  id_categoria_producto Int
+  titulo                String        @db.VarChar(120)
+  descripcion           String?       @db.Text
+  ingredientes          String?       @db.Text
+  alergenos             TD_Alergeno[] @default([])
+  imagen_url            String?       @db.VarChar(255)
+  fecha_registro        DateTime      @default(now()) @db.Timestamptz(6)
+  estado                Boolean       @default(true)
+
+  establecimiento Establecimiento   @relation(fields: [id_establecimiento], references: [id_establecimiento], onDelete: Restrict)
+  categoria       CategoriaProducto @relation(fields: [id_categoria_producto], references: [id_categoria_producto], onDelete: Restrict)
+  publicaciones   Publicacion[]
+
+  @@index([id_establecimiento])
+  @@index([id_categoria_producto])
+  @@map("producto")
+}
+
+model Publicacion {
+  id_publicacion      String         @id @default(uuid()) @db.Uuid
+  id_producto         String         @db.Uuid
+  precio_original     Decimal        @db.Decimal(10, 2)
+  precio_oferta       Decimal        @db.Decimal(10, 2)
+  cantidad_inicial    Int
+  cantidad_disponible Int
+  fecha_elaboracion   DateTime       @db.Timestamptz(6)
+  inicio_retiro       DateTime       @db.Timestamptz(6)
+  fin_retiro          DateTime       @db.Timestamptz(6)
+  estado              TE_Publicacion @default(ACTIVA)
+  fecha_creacion      DateTime       @default(now()) @db.Timestamptz(6)
+
+  producto  Producto               @relation(fields: [id_producto], references: [id_producto], onDelete: Restrict)
+  historial HistorialPublicacion[]
+  pedidos   Pedido[]
+
+  @@index([estado, fin_retiro])
+  @@index([id_producto])
+  @@map("publicacion")
+}
+
+model HistorialPublicacion {
+  id_historial    String          @id @default(uuid()) @db.Uuid
+  id_publicacion  String          @db.Uuid
+  id_usuario      String          @db.Uuid
+  estado_anterior TE_Publicacion? // null en el registro de creación
+  estado_nuevo    TE_Publicacion
+  fecha           DateTime        @default(now()) @db.Timestamptz(6)
+  observacion     String?         @db.Text
+
+  publicacion  Publicacion @relation(fields: [id_publicacion], references: [id_publicacion], onDelete: Cascade)
+  cambiado_por Usuario     @relation(fields: [id_usuario], references: [id_usuario], onDelete: Restrict)
+
+  @@index([id_publicacion])
+  @@map("historial_publicacion")
+}
+
+// -----------------------------------------------------------------------------
+//  MÓDULO: TRANSACCIONES, RESERVAS Y CANJE
+// -----------------------------------------------------------------------------
+
+model Pedido {
+  id_pedido          String    @id @default(uuid()) @db.Uuid
+  id_usuario         String    @db.Uuid
+  id_publicacion     String    @db.Uuid
+  cantidad           Int
+  precio_unitario    Decimal   @db.Decimal(10, 2)
+  total              Decimal   @db.Decimal(10, 2)
+  emitido            DateTime  @default(now()) @db.Timestamptz(6)
+  estado             TE_Pedido @default(PENDIENTE_RETIRO)
+  motivo_cancelacion String?   @db.Text
+  cancelacion_tardia Boolean   @default(false)
+
+  consumidor     Usuario           @relation(fields: [id_usuario], references: [id_usuario], onDelete: Restrict)
+  publicacion    Publicacion       @relation(fields: [id_publicacion], references: [id_publicacion], onDelete: Restrict)
+  ticket         TicketRetiro?
+  historial      HistorialPedido[]
+  incidencias    Incidencia[]
+  notificaciones Notificacion[]
+
+  @@index([id_usuario, estado])
+  @@index([id_publicacion, estado])
+  @@map("pedido")
+}
+
+model TicketRetiro {
+  id_ticket         String    @id @default(uuid()) @db.Uuid
+  id_pedido         String    @unique @db.Uuid
+  codigo            String    @unique @db.Char(6) // PIN alfanumérico de 6 caracteres
+  fecha_emision     DateTime  @default(now()) @db.Timestamptz(6)
+  fecha_vencimiento DateTime  @db.Timestamptz(6)
+  fecha_canje       DateTime? @db.Timestamptz(6)
+
+  pedido Pedido @relation(fields: [id_pedido], references: [id_pedido], onDelete: Restrict)
+
+  @@map("ticket_retiro")
+}
+
+model HistorialPedido {
+  id_historial    String     @id @default(uuid()) @db.Uuid
+  id_pedido       String     @db.Uuid
+  id_usuario      String     @db.Uuid
+  estado_anterior TE_Pedido? // null en el registro de creación
+  estado_nuevo    TE_Pedido
+  fecha           DateTime   @default(now()) @db.Timestamptz(6)
+  observacion     String?    @db.Text
+
+  pedido       Pedido  @relation(fields: [id_pedido], references: [id_pedido], onDelete: Restrict)
+  cambiado_por Usuario @relation(fields: [id_usuario], references: [id_usuario], onDelete: Restrict)
+
+  @@index([id_pedido])
+  @@map("historial_pedido")
+}
+
+// -----------------------------------------------------------------------------
+//  MÓDULO: INCIDENCIAS
+// -----------------------------------------------------------------------------
+
+model CategoriaIncidencia {
+  id_categoria_incidencia Int                  @id @default(autoincrement())
+  nombre_categoria        String               @unique @db.VarChar(60)
+  origen                  TD_Origen_Incidencia
+  prioridad               TD_Prioridad         @default(MEDIA)
+  estado                  Boolean              @default(true)
+  fecha_creacion          DateTime             @default(now()) @db.Timestamptz(6)
+
+  incidencias Incidencia[]
+
+  @@map("categoria_incidencia")
+}
+
+model Incidencia {
+  id_incidencia           String                   @id @default(uuid()) @db.Uuid
+  id_pedido               String                   @db.Uuid
+  id_categoria_incidencia Int
+  id_reportado_por        String                   @db.Uuid
+  id_resuelto_por         String?                  @db.Uuid
+  descripcion             String                   @db.Text
+  evidencia_url           String?                  @db.VarChar(255)
+  estado                  TE_Incidencia            @default(ABIERTA)
+  resultado               TD_Resultado_Incidencia?
+  notas_auditoria         String?                  @db.Text
+  fecha_creacion          DateTime                 @default(now()) @db.Timestamptz(6)
+  fecha_resolucion        DateTime?                @db.Timestamptz(6)
+
+  pedido        Pedido              @relation(fields: [id_pedido], references: [id_pedido], onDelete: Restrict)
+  categoria     CategoriaIncidencia @relation(fields: [id_categoria_incidencia], references: [id_categoria_incidencia], onDelete: Restrict)
+  reportado_por Usuario             @relation("IncidenciaReportadaPor", fields: [id_reportado_por], references: [id_usuario], onDelete: Restrict)
+  resuelto_por  Usuario?            @relation("IncidenciaResueltaPor", fields: [id_resuelto_por], references: [id_usuario], onDelete: SetNull)
+
+  @@index([estado, fecha_creacion])
+  @@index([id_pedido])
+  @@map("incidencia")
+}
+
+// -----------------------------------------------------------------------------
+//  MÓDULO: CALIFICACIONES Y RESEÑAS
+// -----------------------------------------------------------------------------
+
+/// Una reseña por consumidor y establecimiento (editable), tipo Google Maps
+model Resena {
+  id_resena          String    @id @default(uuid()) @db.Uuid
+  id_usuario         String    @db.Uuid
+  id_establecimiento String    @db.Uuid
+  id_moderador       String?   @db.Uuid
+  calificacion       Int       @db.SmallInt
+  comentario         String?   @db.Text
+  respuesta          String?   @db.Text
+  fecha_respuesta    DateTime? @db.Timestamptz(6)
+  estado             TE_Resena @default(PUBLICADA)
+  motivo_moderacion  String?   @db.Text
+  fecha_creacion     DateTime  @default(now()) @db.Timestamptz(6)
+  fecha_edicion      DateTime? @db.Timestamptz(6)
+  fecha_moderacion   DateTime? @db.Timestamptz(6)
+
+  autor           Usuario         @relation("ResenaAutor", fields: [id_usuario], references: [id_usuario], onDelete: Restrict)
+  establecimiento Establecimiento @relation(fields: [id_establecimiento], references: [id_establecimiento], onDelete: Restrict)
+  moderador       Usuario?        @relation("ResenaModerador", fields: [id_moderador], references: [id_usuario], onDelete: SetNull)
+  fotos           FotoResena[]
+  reportes        ReporteResena[]
+
+  @@unique([id_usuario, id_establecimiento])
+  @@index([id_establecimiento, estado])
+  @@map("resena")
+}
+
+model FotoResena {
+  id_foto   String @id @default(uuid()) @db.Uuid
+  id_resena String @db.Uuid
+  url       String @db.VarChar(255)
+  orden     Int    @db.SmallInt // 1 a 3
+
+  resena Resena @relation(fields: [id_resena], references: [id_resena], onDelete: Cascade)
+
+  @@unique([id_resena, orden])
+  @@map("foto_resena")
+}
+
+model ReporteResena {
+  id_reporte     String            @id @default(uuid()) @db.Uuid
+  id_resena      String            @db.Uuid
+  id_usuario     String            @db.Uuid
+  motivo         TD_Motivo_Reporte
+  descripcion    String?           @db.Text
+  estado         TE_Reporte        @default(PENDIENTE)
+  fecha_creacion DateTime          @default(now()) @db.Timestamptz(6)
+
+  resena     Resena  @relation(fields: [id_resena], references: [id_resena], onDelete: Cascade)
+  reportante Usuario @relation(fields: [id_usuario], references: [id_usuario], onDelete: Restrict)
+
+  @@unique([id_resena, id_usuario])
+  @@index([estado, fecha_creacion])
+  @@map("reporte_resena")
+}
