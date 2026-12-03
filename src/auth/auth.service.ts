@@ -1,22 +1,35 @@
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
-import { hash } from 'bcryptjs';
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
+import { compare, hash } from 'bcryptjs';
 import { createHash, randomBytes } from 'crypto';
 import { PrismaService } from '../prisma/prisma.service';
 import { MailService } from '../mail/mail.service';
 import { RegistroConsumidorDto } from './dto/registro-consumidor.dto';
+import { LoginDto } from './dto/login.dto';
 
 const COSTO_BCRYPT = 12;
 const VERSION_TERMINOS = '1.0';
 const HORAS_VIGENCIA_ACTIVACION = 24;
+const MAX_INTENTOS_FALLIDOS = 5;
+const MINUTOS_BLOQUEO = 15;
+const DIAS_VIGENCIA_REFRESH = 7;
+const MENSAJE_GENERICO = 'Correo o contraseña incorrectos';
 
 @Injectable()
 export class AuthService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly mail: MailService,
+    private readonly jwt: JwtService,
   ) {}
 
-  /** HU-002: registro de consumidor final */
+  // =========================================================== HU-002
   async registrarConsumidor(dto: RegistroConsumidorDto) {
     const existente = await this.prisma.usuario.findUnique({ where: { correo: dto.correo } });
     if (existente) {
@@ -24,7 +37,7 @@ export class AuthService {
     }
 
     const contrasena_hash = await hash(dto.contrasena, COSTO_BCRYPT);
-    const token = randomBytes(32).toString('hex');
+    const token = this.generarToken(32);
 
     try {
       await this.prisma.$transaction(async (tx) => {
@@ -66,7 +79,6 @@ export class AuthService {
     return { mensaje: 'Cuenta creada. Revise su correo electrónico para activarla.' };
   }
 
-  /** HU-002: activación de la cuenta mediante el enlace enviado por correo */
   async activarCuenta(token: string) {
     const registro = await this.prisma.tokenVerificacion.findFirst({
       where: { token_hash: this.hashToken(token), tipo: 'VERIFICAR_CORREO', usado: false },
@@ -90,7 +102,141 @@ export class AuthService {
     return { mensaje: 'Cuenta activada correctamente. Ya puede iniciar sesión.' };
   }
 
-  /** El token real solo viaja en el correo; en la base de datos se guarda su hash SHA-256 */
+  // =========================================================== HU-003
+  async login(dto: LoginDto, meta: { dispositivo?: string; ip?: string } = {}) {
+    const usuario = await this.prisma.usuario.findUnique({
+      where: { correo: dto.correo },
+      include: { persona: true },
+    });
+    if (!usuario) {
+      throw new UnauthorizedException(MENSAJE_GENERICO);
+    }
+
+    // 1. Cuenta bloqueada por intentos fallidos: ni siquiera se evalúa la contraseña
+    if (usuario.bloqueado_hasta && usuario.bloqueado_hasta > new Date()) {
+      const minutos = Math.ceil((usuario.bloqueado_hasta.getTime() - Date.now()) / 60000);
+      throw new ForbiddenException(
+        `Cuenta bloqueada temporalmente por intentos fallidos. Intente de nuevo en ${minutos} minuto(s).`,
+      );
+    }
+
+    // 2. Contraseña incorrecta: mensaje genérico y se suma un intento
+    const contrasenaValida = await compare(dto.contrasena, usuario.contrasena_hash);
+    if (!contrasenaValida) {
+      await this.registrarIntentoFallido(usuario.id_usuario);
+      throw new UnauthorizedException(MENSAJE_GENERICO);
+    }
+
+    // 3. Credenciales correctas pero la cuenta no está activa
+    if (usuario.estado_cuenta !== 'ACTIVA') {
+      throw new ForbiddenException(this.mensajeEstadoCuenta(usuario.estado_cuenta));
+    }
+
+    // 4. Éxito: se reinicia el contador y se abre una sesión
+    await this.prisma.usuario.update({
+      where: { id_usuario: usuario.id_usuario },
+      data: { intentos_fallidos: 0, bloqueado_hasta: null, ultima_sesion: new Date() },
+    });
+
+    const refresh_token = this.generarToken(64);
+    const sesion = await this.prisma.sesion.create({
+      data: {
+        id_usuario: usuario.id_usuario,
+        refresh_token_hash: this.hashToken(refresh_token),
+        dispositivo: meta.dispositivo?.slice(0, 150),
+        ip: meta.ip,
+        expira_at: this.vencimientoRefresh(),
+      },
+    });
+
+    const access_token = await this.jwt.signAsync({
+      sub: usuario.id_usuario,
+      rol: usuario.rol,
+      sid: sesion.id_sesion,
+    });
+
+    return {
+      access_token,
+      refresh_token,
+      usuario: {
+        id_usuario: usuario.id_usuario,
+        nombre_completo: usuario.persona.nombre_completo,
+        correo: usuario.correo,
+        rol: usuario.rol,
+      },
+    };
+  }
+
+  async logout(idSesion: string) {
+    await this.prisma.sesion.update({
+      where: { id_sesion: idSesion },
+      data: { revocada: true },
+    });
+  }
+
+  async refrescar(refreshToken: string) {
+    const sesion = await this.prisma.sesion.findFirst({
+      where: { refresh_token_hash: this.hashToken(refreshToken), revocada: false },
+      include: { usuario: true },
+    });
+
+    if (!sesion || sesion.expira_at < new Date() || sesion.usuario.estado_cuenta !== 'ACTIVA') {
+      throw new UnauthorizedException('La sesión es inválida o ha expirado');
+    }
+
+    // Rotación: cada refresh token sirve una sola vez
+    const refresh_token = this.generarToken(64);
+    await this.prisma.sesion.update({
+      where: { id_sesion: sesion.id_sesion },
+      data: { refresh_token_hash: this.hashToken(refresh_token), expira_at: this.vencimientoRefresh() },
+    });
+
+    const access_token = await this.jwt.signAsync({
+      sub: sesion.usuario.id_usuario,
+      rol: sesion.usuario.rol,
+      sid: sesion.id_sesion,
+    });
+
+    return { access_token, refresh_token };
+  }
+
+  // =========================================================== Auxiliares
+  private async registrarIntentoFallido(idUsuario: string) {
+    const { intentos_fallidos } = await this.prisma.usuario.update({
+      where: { id_usuario: idUsuario },
+      data: { intentos_fallidos: { increment: 1 } },
+    });
+
+    if (intentos_fallidos >= MAX_INTENTOS_FALLIDOS) {
+      await this.prisma.usuario.update({
+        where: { id_usuario: idUsuario },
+        data: {
+          intentos_fallidos: 0,
+          bloqueado_hasta: new Date(Date.now() + MINUTOS_BLOQUEO * 60 * 1000),
+        },
+      });
+    }
+  }
+
+  private mensajeEstadoCuenta(estado: string): string {
+    switch (estado) {
+      case 'PENDIENTE_ACTIVACION':
+        return 'Debe activar su cuenta desde el enlace enviado a su correo electrónico';
+      case 'SUSPENDIDA':
+        return 'Su cuenta está suspendida. Contacte al administrador';
+      default:
+        return 'Su cuenta está bloqueada. Contacte al administrador';
+    }
+  }
+
+  private vencimientoRefresh(): Date {
+    return new Date(Date.now() + DIAS_VIGENCIA_REFRESH * 24 * 60 * 60 * 1000);
+  }
+
+  private generarToken(bytes: number): string {
+    return randomBytes(bytes).toString('hex');
+  }
+
   private hashToken(token: string): string {
     return createHash('sha256').update(token).digest('hex');
   }

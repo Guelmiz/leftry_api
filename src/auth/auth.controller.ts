@@ -1,21 +1,30 @@
-import { Body, Controller, HttpCode, HttpStatus, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Req } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
+  ApiBearerAuth,
   ApiConflictResponse,
   ApiCreatedResponse,
+  ApiForbiddenResponse,
   ApiOkResponse,
   ApiOperation,
   ApiTags,
+  ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import type { Request } from 'express';
 import { AuthService } from './auth.service';
+import { Publico, UsuarioActual } from './auth.decorators';
+import type { JwtPayload } from './interfaces/jwt-payload.interface';
 import { RegistroConsumidorDto } from './dto/registro-consumidor.dto';
 import { ActivarCuentaDto } from './dto/activar-cuenta.dto';
+import { LoginDto } from './dto/login.dto';
+import { RefreshDto } from './dto/refresh.dto';
 
 @ApiTags('Autenticación')
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
+  @Publico()
   @Post('registro')
   @ApiOperation({ summary: 'Registro de consumidor final (HU-002)' })
   @ApiCreatedResponse({ description: 'Cuenta creada en estado PENDIENTE_ACTIVACION' })
@@ -25,6 +34,7 @@ export class AuthController {
     return this.auth.registrarConsumidor(dto);
   }
 
+  @Publico()
   @Post('activar')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Activación de cuenta con el token del correo (HU-002)' })
@@ -32,5 +42,41 @@ export class AuthController {
   @ApiBadRequestResponse({ description: 'Token inválido, usado o vencido' })
   activar(@Body() dto: ActivarCuentaDto) {
     return this.auth.activarCuenta(dto.token);
+  }
+
+  @Publico()
+  @Post('login')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Inicio de sesión (HU-003)' })
+  @ApiOkResponse({ description: 'Devuelve access_token, refresh_token y los datos del usuario con su rol' })
+  @ApiUnauthorizedResponse({ description: 'Correo o contraseña incorrectos' })
+  @ApiForbiddenResponse({ description: 'Cuenta bloqueada, suspendida o pendiente de activación' })
+  login(@Body() dto: LoginDto, @Req() req: Request) {
+    return this.auth.login(dto, { dispositivo: req.headers['user-agent'], ip: req.ip });
+  }
+
+  @Publico()
+  @Post('refresh')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Renueva el access token con el refresh token (HU-003)' })
+  @ApiUnauthorizedResponse({ description: 'Sesión inválida o expirada' })
+  refrescar(@Body() dto: RefreshDto) {
+    return this.auth.refrescar(dto.refresh_token);
+  }
+
+  @ApiBearerAuth()
+  @Post('logout')
+  @HttpCode(HttpStatus.NO_CONTENT)
+  @ApiOperation({ summary: 'Cierra la sesión actual (HU-003)' })
+  logout(@UsuarioActual() usuario: JwtPayload) {
+    return this.auth.logout(usuario.sid);
+  }
+
+  @ApiBearerAuth()
+  @Get('perfil')
+  @ApiOperation({ summary: 'Datos del usuario autenticado' })
+  @ApiUnauthorizedResponse({ description: 'No ha iniciado sesión o la sesión fue cerrada' })
+  perfil(@UsuarioActual() usuario: JwtPayload) {
+    return usuario;
   }
 }
