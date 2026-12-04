@@ -16,4 +16,13 @@ export class MailService {
     // TODO: reemplazar por envío real de correo
     this.logger.log(`[DEV] Recuperación de contraseña para ${nombre} <${correo}>: ${url}`);
   }
+    async enviarComercioAprobado(correo: string, nombre: string, comercio: string): Promise<void> {
+    // TODO: reemplazar por envío real de correo
+    this.logger.log(`[DEV] Bienvenida para ${nombre} <${correo}>: el comercio "${comercio}" fue aprobado y ya puede publicar`);
+  }
+
+  async enviarComercioRechazado(correo: string, nombre: string, comercio: string, motivo: string): Promise<void> {
+    // TODO: reemplazar por envío real de correo
+    this.logger.log(`[DEV] Rechazo para ${nombre} <${correo}>: el comercio "${comercio}" fue rechazado. Motivo: ${motivo}`);
+  }
 }
