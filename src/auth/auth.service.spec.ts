@@ -23,11 +23,11 @@ describe('AuthService', () => {
   const prismaMock: any = {
     usuario: { findUnique: jest.fn(), update: jest.fn() },
     persona: { create: jest.fn() },
-    tokenVerificacion: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
-    sesion: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn() },
+    tokenVerificacion: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+    sesion: { create: jest.fn(), findFirst: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
     $transaction: jest.fn((cb: (tx: any) => any) => cb(prismaMock)),
   };
-  const mailMock = { enviarActivacion: jest.fn() };
+  const mailMock = { enviarActivacion: jest.fn(), enviarRecuperacion: jest.fn() };
   const jwtMock = { signAsync: jest.fn().mockResolvedValue('jwt-falso') };
 
   const dto: RegistroConsumidorDto = {
@@ -304,5 +304,108 @@ describe('AuthService', () => {
       });
       await expect(service.refrescar('vencido')).rejects.toThrow(UnauthorizedException);
     });
+    
   });
+  // ============================================================= HU-006
+  describe('solicitarRecuperacion (HU-006)', () => {
+    const MENSAJE_RECUPERACION =
+      'Si el correo está registrado, recibirá un enlace para restablecer su contraseña.';
+
+    it('con una cuenta activa invalida enlaces anteriores, crea un token de 30 minutos y envía el correo', async () => {
+      prismaMock.usuario.findUnique.mockResolvedValue(usuarioActivo());
+
+      const r = await service.solicitarRecuperacion('maria.lopez@gmail.com');
+
+      expect(r.mensaje).toBe(MENSAJE_RECUPERACION);
+      expect(prismaMock.tokenVerificacion.updateMany).toHaveBeenCalledWith({
+        where: { id_usuario: 'u-1', tipo: 'RECUPERAR_CONTRASENA', usado: false },
+        data: { usado: true },
+      });
+
+      const tokenPlano = mailMock.enviarRecuperacion.mock.calls[0][2];
+      const guardado = prismaMock.tokenVerificacion.create.mock.calls[0][0].data;
+      expect(mailMock.enviarRecuperacion).toHaveBeenCalledWith(
+        'maria.lopez@gmail.com',
+        'María José López',
+        expect.any(String),
+      );
+      expect(guardado.id_usuario).toBe('u-1');
+      expect(guardado.tipo).toBe('RECUPERAR_CONTRASENA');
+      expect(guardado.token_hash).toBe(sha256(tokenPlano));
+
+      const minutos = (guardado.expira_at.getTime() - Date.now()) / 60000;
+      expect(minutos).toBeGreaterThan(29);
+      expect(minutos).toBeLessThanOrEqual(30);
+    });
+
+    it('con un correo inexistente responde lo mismo y no envía nada', async () => {
+      prismaMock.usuario.findUnique.mockResolvedValue(null);
+
+      const r = await service.solicitarRecuperacion('nadie@gmail.com');
+
+      expect(r.mensaje).toBe(MENSAJE_RECUPERACION);
+      expect(prismaMock.tokenVerificacion.create).not.toHaveBeenCalled();
+      expect(mailMock.enviarRecuperacion).not.toHaveBeenCalled();
+    });
+
+    it('con una cuenta no activa responde lo mismo y no envía nada', async () => {
+      prismaMock.usuario.findUnique.mockResolvedValue(usuarioActivo({ estado_cuenta: 'PENDIENTE_ACTIVACION' }));
+
+      const r = await service.solicitarRecuperacion('maria.lopez@gmail.com');
+
+      expect(r.mensaje).toBe(MENSAJE_RECUPERACION);
+      expect(prismaMock.tokenVerificacion.create).not.toHaveBeenCalled();
+      expect(mailMock.enviarRecuperacion).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('restablecerContrasena (HU-006)', () => {
+    const tokenValido = () => ({
+      id_token: 't-9',
+      id_usuario: 'u-1',
+      expira_at: new Date(Date.now() + 10 * 60 * 1000),
+    });
+
+    it('cambia la contraseña, desbloquea la cuenta, consume el token y cierra todas las sesiones', async () => {
+      prismaMock.tokenVerificacion.findFirst.mockResolvedValue(tokenValido());
+
+      await service.restablecerContrasena('token-recuperacion', 'NuevaClave2026');
+
+      expect(prismaMock.tokenVerificacion.findFirst).toHaveBeenCalledWith({
+        where: { token_hash: sha256('token-recuperacion'), tipo: 'RECUPERAR_CONTRASENA', usado: false },
+      });
+
+      const actualizacion = prismaMock.usuario.update.mock.calls[0][0];
+      expect(actualizacion.where).toEqual({ id_usuario: 'u-1' });
+      expect(await compare('NuevaClave2026', actualizacion.data.contrasena_hash)).toBe(true);
+      expect(actualizacion.data.intentos_fallidos).toBe(0);
+      expect(actualizacion.data.bloqueado_hasta).toBeNull();
+
+      expect(prismaMock.tokenVerificacion.update).toHaveBeenCalledWith({
+        where: { id_token: 't-9' },
+        data: { usado: true },
+      });
+      expect(prismaMock.sesion.updateMany).toHaveBeenCalledWith({
+        where: { id_usuario: 'u-1', revocada: false },
+        data: { revocada: true },
+      });
+    });
+
+    it('rechaza un token inexistente o ya usado', async () => {
+      prismaMock.tokenVerificacion.findFirst.mockResolvedValue(null);
+
+      await expect(service.restablecerContrasena('falso', 'NuevaClave2026')).rejects.toThrow(BadRequestException);
+      expect(prismaMock.usuario.update).not.toHaveBeenCalled();
+    });
+
+    it('rechaza un token vencido', async () => {
+      prismaMock.tokenVerificacion.findFirst.mockResolvedValue({
+        ...tokenValido(),
+        expira_at: new Date(Date.now() - 1000),
+      });
+
+      await expect(service.restablecerContrasena('vencido', 'NuevaClave2026')).rejects.toThrow(BadRequestException);
+      expect(prismaMock.usuario.update).not.toHaveBeenCalled();
+    });
+  });  
 });

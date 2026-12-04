@@ -20,7 +20,10 @@ const MAX_INTENTOS_FALLIDOS = 5;
 const MINUTOS_BLOQUEO = 15;
 const DIAS_VIGENCIA_REFRESH = 7;
 const MENSAJE_GENERICO = 'Correo o contraseña incorrectos';
-
+const MINUTOS_VIGENCIA_RECUPERACION = 30;
+const MENSAJE_RECUPERACION =
+  'Si el correo está registrado, recibirá un enlace para restablecer su contraseña.';
+  
 @Injectable()
 export class AuthService {
   constructor(
@@ -198,6 +201,70 @@ export class AuthService {
     });
 
     return { access_token, refresh_token };
+  }
+  // =========================================================== HU-006
+  async solicitarRecuperacion(correo: string) {
+    const usuario = await this.prisma.usuario.findUnique({
+      where: { correo },
+      include: { persona: true },
+    });
+
+    // Misma respuesta exista o no la cuenta: no se revela qué correos están registrados
+    if (!usuario || usuario.estado_cuenta !== 'ACTIVA') {
+      return { mensaje: MENSAJE_RECUPERACION };
+    }
+
+    const token = this.generarToken(32);
+
+    await this.prisma.$transaction(async (tx) => {
+      // Un enlace nuevo invalida los anteriores que no se hayan usado
+      await tx.tokenVerificacion.updateMany({
+        where: { id_usuario: usuario.id_usuario, tipo: 'RECUPERAR_CONTRASENA', usado: false },
+        data: { usado: true },
+      });
+      await tx.tokenVerificacion.create({
+        data: {
+          id_usuario: usuario.id_usuario,
+          tipo: 'RECUPERAR_CONTRASENA',
+          token_hash: this.hashToken(token),
+          expira_at: new Date(Date.now() + MINUTOS_VIGENCIA_RECUPERACION * 60 * 1000),
+        },
+      });
+    });
+
+    await this.mail.enviarRecuperacion(usuario.correo, usuario.persona.nombre_completo, token);
+
+    return { mensaje: MENSAJE_RECUPERACION };
+  }
+
+  async restablecerContrasena(token: string, nuevaContrasena: string) {
+    const registro = await this.prisma.tokenVerificacion.findFirst({
+      where: { token_hash: this.hashToken(token), tipo: 'RECUPERAR_CONTRASENA', usado: false },
+    });
+
+    if (!registro || registro.expira_at < new Date()) {
+      throw new BadRequestException('El enlace de recuperación es inválido o ha expirado');
+    }
+
+    const contrasena_hash = await hash(nuevaContrasena, COSTO_BCRYPT);
+
+    await this.prisma.$transaction(async (tx) => {
+      await tx.usuario.update({
+        where: { id_usuario: registro.id_usuario },
+        data: { contrasena_hash, intentos_fallidos: 0, bloqueado_hasta: null },
+      });
+      await tx.tokenVerificacion.update({
+        where: { id_token: registro.id_token },
+        data: { usado: true },
+      });
+      // Se cierran todas las sesiones abiertas en cualquier dispositivo
+      await tx.sesion.updateMany({
+        where: { id_usuario: registro.id_usuario, revocada: false },
+        data: { revocada: true },
+      });
+    });
+
+    return { mensaje: 'Contraseña restablecida. Inicie sesión con su nueva contraseña.' };
   }
 
   // =========================================================== Auxiliares

@@ -18,6 +18,8 @@ import { RegistroConsumidorDto } from './dto/registro-consumidor.dto';
 import { ActivarCuentaDto } from './dto/activar-cuenta.dto';
 import { LoginDto } from './dto/login.dto';
 import { RefreshDto } from './dto/refresh.dto';
+import { SolicitarRecuperacionDto } from './dto/solicitar-recuperacion.dto';
+import { RestablecerContrasenaDto } from './dto/restablecer-contrasena.dto';
 
 @ApiTags('Autenticación')
 @Controller('auth')
@@ -62,6 +64,23 @@ export class AuthController {
   @ApiUnauthorizedResponse({ description: 'Sesión inválida o expirada' })
   refrescar(@Body() dto: RefreshDto) {
     return this.auth.refrescar(dto.refresh_token);
+  }
+    @Publico()
+  @Post('recuperar')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Solicita el enlace de recuperación de contraseña (HU-006)' })
+  @ApiOkResponse({ description: 'Respuesta idéntica exista o no el correo' })
+  solicitarRecuperacion(@Body() dto: SolicitarRecuperacionDto) {
+    return this.auth.solicitarRecuperacion(dto.correo);
+  }
+  @Publico()
+  @Post('restablecer')
+  @HttpCode(HttpStatus.OK)
+  @ApiOperation({ summary: 'Restablece la contraseña con el token del correo (HU-006)' })
+  @ApiOkResponse({ description: 'Contraseña cambiada y sesiones cerradas' })
+  @ApiBadRequestResponse({ description: 'Token inválido, usado o vencido, o contraseña sin el formato requerido' })
+  restablecer(@Body() dto: RestablecerContrasenaDto) {
+    return this.auth.restablecerContrasena(dto.token, dto.nueva_contrasena);
   }
 
   @ApiBearerAuth()
