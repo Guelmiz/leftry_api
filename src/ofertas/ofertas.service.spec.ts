@@ -1,5 +1,5 @@
 import { Test } from '@nestjs/testing';
-import { BadRequestException } from '@nestjs/common';
+import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { OfertasService } from './ofertas.service';
 import { PrismaService } from '../prisma/prisma.service';
 
@@ -32,8 +32,8 @@ describe('OfertasService', () => {
   let service: OfertasService;
 
   const prismaMock: any = {
-    publicacion: { findMany: jest.fn() },
-    resena: { groupBy: jest.fn() },
+    publicacion: { findMany: jest.fn(), findUnique: jest.fn() },
+    resena: { groupBy: jest.fn(), findMany: jest.fn() },
   };
 
   beforeEach(async () => {
@@ -142,6 +142,141 @@ describe('OfertasService', () => {
       const r = await service.listar({ calificacion_min: 4 });
 
       expect(r.map((t) => t.id_publicacion)).toEqual(['A']);
+    });
+  });
+    // ============================================================= HU-014
+  describe('obtenerDetalle (HU-014)', () => {
+    /** Publicación con todas las relaciones que usa la vista detallada */
+    const detalle = (cambios: Record<string, unknown> = {}, cambiosEst: Record<string, unknown> = {}) => ({
+      id_publicacion: 'pub-1',
+      estado: 'ACTIVA',
+      precio_original: 120,
+      precio_oferta: 80,
+      cantidad_disponible: 5,
+      fecha_elaboracion: new Date('2026-12-07T18:00:00.000Z'),
+      inicio_retiro: new Date('2026-12-07T23:00:00.000Z'), // 17:00 Managua
+      fin_retiro: new Date('2026-12-08T02:00:00.000Z'),    // 20:00 Managua
+      producto: {
+        titulo: 'Pan de coco',
+        descripcion: 'Paquete de 6 unidades',
+        ingredientes: 'Harina de trigo, coco rallado',
+        alergenos: ['GLUTEN', 'LACTEOS'],
+        imagen_url: null,
+        estado: true,
+        categoria: { id_categoria_producto: 4, nombre_categoria: 'Panadería y Repostería' },
+        establecimiento: {
+          id_establecimiento: 'e-A',
+          nombre_establecimiento: 'Don Pepe Metrocentro',
+          descripcion: null,
+          direccion: 'Centro Comercial Metrocentro, módulo 12',
+          telefono_contacto: '22785678',
+          latitud: 12.1286,
+          longitud: -86.2655,
+          estado: 'ACTIVO',
+          comercio: { nombre_comercio: 'Restaurante Don Pepe', logo_url: null, estado: 'ACTIVO' },
+          municipio: { nombre_municipio: 'Managua' },
+          horarios: [
+            {
+              dia_semana: 1,
+              hora_apertura: new Date('1970-01-01T11:00:00.000Z'),
+              hora_cierre: new Date('1970-01-01T21:00:00.000Z'),
+            },
+          ],
+          ...cambiosEst,
+        },
+      },
+      ...cambios,
+    });
+
+    beforeEach(() => {
+      prismaMock.publicacion.findUnique.mockResolvedValue(detalle());
+      prismaMock.resena.findMany.mockResolvedValue([]);
+    });
+
+    it('devuelve el detalle completo, disponible para reservar y con la política de cancelación', async () => {
+      const r = await service.obtenerDetalle('pub-1');
+
+      expect(r.disponible_para_reservar).toBe(true);
+      expect(r.porcentaje_descuento).toBe(33);
+      expect(r.cantidad_disponible).toBe(5);
+      expect(r.producto.alergenos).toEqual(['GLUTEN', 'LACTEOS']);
+      expect(r.politica_cancelacion.limite_sin_penalizacion).toEqual(new Date('2026-12-07T22:00:00.000Z'));
+      expect(r.establecimiento.direccion).toBe('Centro Comercial Metrocentro, módulo 12');
+      expect(r.establecimiento.horarios).toEqual([{ dia_semana: 1, hora_apertura: '11:00', hora_cierre: '21:00' }]);
+    });
+
+    it('incluye la calificación y las reseñas recientes publicadas, con el autor abreviado', async () => {
+      prismaMock.resena.groupBy.mockResolvedValue([
+        { id_establecimiento: 'e-A', _avg: { calificacion: 5 }, _count: { _all: 1 } },
+      ]);
+      prismaMock.resena.findMany.mockResolvedValue([
+        {
+          id_resena: 'r-1',
+          calificacion: 5,
+          comentario: 'Muy rico y a buen precio',
+          respuesta: null,
+          fecha_respuesta: null,
+          fecha_creacion: new Date('2026-12-06T20:00:00.000Z'),
+          autor: { persona: { nombre_completo: 'María José López' } },
+          fotos: [{ url: 'https://ejemplo.com/foto-1.jpg' }],
+        },
+      ]);
+
+      const r = await service.obtenerDetalle('pub-1');
+
+      expect(prismaMock.resena.findMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: { id_establecimiento: 'e-A', estado: 'PUBLICADA' },
+          orderBy: { fecha_creacion: 'desc' },
+          take: 5,
+        }),
+      );
+      expect(r.calificacion).toEqual({ promedio: 5, total: 1 });
+      expect(r.resenas_recientes[0]).toMatchObject({
+        calificacion: 5,
+        autor: 'María L.',
+        fotos: ['https://ejemplo.com/foto-1.jpg'],
+      });
+    });
+
+    it('una publicación agotada se muestra pero no está disponible para reservar', async () => {
+      prismaMock.publicacion.findUnique.mockResolvedValue(detalle({ estado: 'AGOTADA', cantidad_disponible: 0 }));
+
+      const r = await service.obtenerDetalle('pub-1');
+
+      expect(r.disponible_para_reservar).toBe(false);
+    });
+
+    it('si la ventana ya terminó no está disponible para reservar', async () => {
+      prismaMock.publicacion.findUnique.mockResolvedValue(
+        detalle({ fin_retiro: new Date('2026-12-07T19:00:00.000Z') }), // 13:00 Managua, antes de "ahora"
+      );
+
+      const r = await service.obtenerDetalle('pub-1');
+
+      expect(r.disponible_para_reservar).toBe(false);
+    });
+
+    it('responde 404 para publicaciones expiradas o canceladas', async () => {
+      prismaMock.publicacion.findUnique.mockResolvedValue(detalle({ estado: 'EXPIRADA' }));
+      await expect(service.obtenerDetalle('pub-1')).rejects.toThrow(NotFoundException);
+
+      prismaMock.publicacion.findUnique.mockResolvedValue(detalle({ estado: 'CANCELADA' }));
+      await expect(service.obtenerDetalle('pub-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('responde 404 si el comercio está suspendido', async () => {
+      prismaMock.publicacion.findUnique.mockResolvedValue(
+        detalle({}, { comercio: { nombre_comercio: 'Restaurante Don Pepe', logo_url: null, estado: 'SUSPENDIDO' } }),
+      );
+
+      await expect(service.obtenerDetalle('pub-1')).rejects.toThrow(NotFoundException);
+    });
+
+    it('responde 404 si la publicación no existe', async () => {
+      prismaMock.publicacion.findUnique.mockResolvedValue(null);
+
+      await expect(service.obtenerDetalle('pub-x')).rejects.toThrow(NotFoundException);
     });
   });
 });
