@@ -1,8 +1,9 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service';
 import { AccesoEstablecimientoService } from './acceso-establecimiento.service';
 import { CrearPublicacionDto } from './dto/crear-publicacion.dto';
 import { horaDeColumna, partesLocales } from '../common/utils/fechas';
+import { ActualizarPublicacionDto } from './dto/actualizar-publicacion.dto';
 
 const NOMBRES_DIA = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 
@@ -81,7 +82,108 @@ export class PublicacionesService {
       porcentaje_descuento: Math.round((1 - dto.precio_oferta / dto.precio_original) * 100),
     };
   }
+  /** HU-008: edición de stock, precios y ventana de una publicación activa */
+  async actualizar(idPublicacion: string, idUsuario: string, dto: ActualizarPublicacionDto) {
+    if (Object.values(dto).every((valor) => valor === undefined)) {
+      throw new BadRequestException('Debe indicar al menos un campo para actualizar');
+    }
 
+    const pub = await this.prisma.publicacion.findUnique({
+      where: { id_publicacion: idPublicacion },
+      include: { producto: { select: { id_establecimiento: true } } },
+    });
+    if (!pub) {
+      throw new NotFoundException('La publicación no existe');
+    }
+
+    const idEstablecimiento = pub.producto.id_establecimiento;
+    await this.acceso.verificarGestion(idEstablecimiento, idUsuario);
+
+    if (pub.estado !== 'ACTIVA') {
+      throw new BadRequestException(`Solo se pueden editar publicaciones activas (estado actual: ${pub.estado})`);
+    }
+
+    const reservadas = pub.cantidad_inicial - pub.cantidad_disponible;
+
+    // ---------- Precios: se valida contra los valores que quedarán vigentes
+    const precioOriginal = dto.precio_original ?? Number(pub.precio_original);
+    const precioOferta = dto.precio_oferta ?? Number(pub.precio_oferta);
+    if (precioOferta >= precioOriginal) {
+      throw new BadRequestException('El precio de oferta debe ser estrictamente menor al precio original');
+    }
+
+    // ---------- Ventana de retiro: solo editable sin reservas
+    const cambiaVentana = dto.inicio_retiro !== undefined || dto.fin_retiro !== undefined;
+    const inicio = dto.inicio_retiro ?? pub.inicio_retiro;
+    const fin = dto.fin_retiro ?? pub.fin_retiro;
+    if (cambiaVentana) {
+      if (reservadas > 0) {
+        throw new BadRequestException('No se puede modificar la ventana de retiro porque ya hay reservas');
+      }
+      if (fin <= inicio) {
+        throw new BadRequestException('La hora de fin de recolección debe ser posterior a la de inicio');
+      }
+      if (fin <= new Date()) {
+        throw new BadRequestException('La ventana de retiro ya terminó');
+      }
+      await this.validarCierreDelLocal(idEstablecimiento, fin);
+    }
+
+    // ---------- Stock: nunca por debajo de lo ya reservado
+    if (dto.cantidad_total !== undefined && dto.cantidad_total < reservadas) {
+      throw new BadRequestException(
+        `El stock total no puede ser menor a las ${reservadas} unidades ya reservadas`,
+      );
+    }
+    const delta = dto.cantidad_total !== undefined ? dto.cantidad_total - pub.cantidad_inicial : 0;
+
+    return this.prisma.$transaction(async (tx) => {
+      // Actualización condicional: solo se aplica si nadie cambió la publicación mientras tanto.
+      // "cantidad_disponible >= -delta" garantiza que una reducción no deje el disponible en negativo,
+      // aunque haya entrado una reserva entre la lectura y esta instrucción.
+      const { count } = await tx.publicacion.updateMany({
+        where: {
+          id_publicacion: idPublicacion,
+          estado: 'ACTIVA',
+          cantidad_inicial: pub.cantidad_inicial,
+          cantidad_disponible: { gte: -delta },
+        },
+        data: {
+          cantidad_inicial: pub.cantidad_inicial + delta,
+          cantidad_disponible: { increment: delta },
+          precio_original: precioOriginal,
+          precio_oferta: precioOferta,
+          ...(cambiaVentana ? { inicio_retiro: inicio, fin_retiro: fin } : {}),
+        },
+      });
+
+      if (count === 0) {
+        throw new ConflictException(
+          'La publicación cambió mientras la editaba (por ejemplo, entró una reserva). Intente de nuevo.',
+        );
+      }
+
+      const actualizada = await tx.publicacion.findUniqueOrThrow({ where: { id_publicacion: idPublicacion } });
+
+      if (actualizada.cantidad_disponible === 0) {
+        await tx.historialPublicacion.create({
+          data: {
+            id_publicacion: idPublicacion,
+            id_usuario: idUsuario,
+            estado_anterior: 'ACTIVA',
+            estado_nuevo: 'AGOTADA',
+            observacion: 'Stock agotado al editar la publicación',
+          },
+        });
+        return tx.publicacion.update({
+          where: { id_publicacion: idPublicacion },
+          data: { estado: 'AGOTADA' },
+        });
+      }
+
+      return actualizada;
+    });
+  }
   private async validarCierreDelLocal(idEstablecimiento: string, finRetiro: Date) {
     const { dia, hora } = partesLocales(finRetiro);
 

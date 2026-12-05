@@ -1,7 +1,7 @@
 import { ApiProperty } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import { IsDate, IsInt, IsNumber, IsPositive, IsUUID, Min } from 'class-validator';
-
+import { ActualizarPublicacionDto } from './actualizar-publicacion.dto';
 export class CrearPublicacionDto {
   @ApiProperty({ description: 'Id del producto del establecimiento' })
   @IsUUID('all', { message: 'El producto no es válido' })
