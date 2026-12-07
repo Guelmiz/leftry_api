@@ -5,7 +5,7 @@ import { AccesoEstablecimientoService } from './acceso-establecimiento.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { CrearPublicacionDto } from './dto/crear-publicacion.dto';
 import { ActualizarPublicacionDto } from './dto/actualizar-publicacion.dto';
-
+import { EventEmitter2 } from '@nestjs/event-emitter';
 /**
  * Fecha fija para las pruebas: lunes 7 de diciembre de 2026, 14:00 en Managua (20:00 UTC).
  * El local abre el lunes (día 1) de 11:00 a 21:00.
@@ -29,6 +29,7 @@ describe('PublicacionesService', () => {
     $transaction: jest.fn((cb: (tx: any) => any) => cb(prismaMock)),
   };
   const accesoMock = { verificarGestion: jest.fn() };
+  const eventosMock = { emit: jest.fn() };
 
   const dto = (cambios: Partial<CrearPublicacionDto> = {}): CrearPublicacionDto => ({
     id_producto: 'prod-1',
@@ -60,6 +61,7 @@ describe('PublicacionesService', () => {
       providers: [
         PublicacionesService,
         { provide: PrismaService, useValue: prismaMock },
+        { provide: EventEmitter2, useValue: eventosMock },
         { provide: AccesoEstablecimientoService, useValue: accesoMock },
       ],
     }).compile();
@@ -279,6 +281,37 @@ describe('PublicacionesService', () => {
       prismaMock.publicacion.findUnique.mockResolvedValue(null);
 
       await expect(service.actualizar('pub-x', 'u-1', { cantidad_total: 15 })).rejects.toThrow(NotFoundException);
+    });
+  });
+    // ============================================================= Tiempo real
+  describe('aviso de cambios de stock (HU-008)', () => {
+    beforeEach(() => {
+      prismaMock.publicacion.findUnique.mockResolvedValue({
+        id_publicacion: 'pub-1',
+        estado: 'ACTIVA',
+        cantidad_inicial: 10,
+        cantidad_disponible: 7,
+        precio_original: 100,
+        precio_oferta: 70,
+        inicio_retiro: new Date('2026-12-07T23:00:00.000Z'),
+        fin_retiro: new Date('2026-12-08T02:00:00.000Z'),
+        producto: { id_establecimiento: 'e-1' },
+      });
+      prismaMock.publicacion.updateMany.mockResolvedValue({ count: 1 });
+      prismaMock.publicacion.findUniqueOrThrow.mockResolvedValue({ cantidad_disponible: 12 });
+    });
+
+    it('al editar la publicación avisa el cambio de stock', async () => {
+      await service.actualizar('pub-1', 'u-1', { cantidad_total: 15 });
+
+      expect(eventosMock.emit).toHaveBeenCalledWith('publicacion.stock-cambiado', { id_publicacion: 'pub-1' });
+    });
+
+    it('si la edición falla por concurrencia no avisa nada', async () => {
+      prismaMock.publicacion.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.actualizar('pub-1', 'u-1', { cantidad_total: 15 })).rejects.toThrow(ConflictException);
+      expect(eventosMock.emit).not.toHaveBeenCalled();
     });
   });
 });

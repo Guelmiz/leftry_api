@@ -5,8 +5,10 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { ReservasService } from './reservas.service';
 import { PrismaService } from '../prisma/prisma.service';
+import { AccesoEstablecimientoService } from '../inventario/acceso-establecimiento.service';
 
 const AHORA = new Date('2026-12-07T20:00:00.000Z'); // lunes 14:00 Managua
 const INICIO = new Date('2026-12-07T23:00:00.000Z'); // 17:00 Managua
@@ -22,6 +24,8 @@ describe('ReservasService', () => {
     pedido: { create: jest.fn(), findMany: jest.fn(), findFirst: jest.fn() },
     $transaction: jest.fn((cb: (tx: any) => any) => cb(prismaMock)),
   };
+  const accesoMock = { verificarGestion: jest.fn() };
+  const eventosMock = { emit: jest.fn() };
 
   /** Publicación tal como la lee el servicio antes de reservar */
   const publicacion = (cambios: Record<string, unknown> = {}) => ({
@@ -74,7 +78,12 @@ describe('ReservasService', () => {
     prismaMock.pedido.create.mockResolvedValue(pedidoCreado());
 
     const module = await Test.createTestingModule({
-      providers: [ReservasService, { provide: PrismaService, useValue: prismaMock }],
+      providers: [
+        ReservasService,
+        { provide: PrismaService, useValue: prismaMock },
+        { provide: AccesoEstablecimientoService, useValue: accesoMock },
+        { provide: EventEmitter2, useValue: eventosMock },
+      ],
     }).compile();
     service = module.get(ReservasService);
   });
@@ -216,6 +225,26 @@ describe('ReservasService', () => {
 
       expect(prismaMock.$transaction).toHaveBeenCalledTimes(2);
       expect(r.pin).toBe('ABC234');
+    });
+
+    // -------------------------------------------------------- Tiempo real
+    it('después de confirmar la reserva avisa la reserva entrante y el cambio de stock', async () => {
+      await service.crear('u-1', { id_publicacion: 'pub-1', cantidad: 2 });
+
+      expect(eventosMock.emit).toHaveBeenCalledWith('reserva.creada', {
+        id_pedido: 'ped-1',
+        id_publicacion: 'pub-1',
+      });
+      expect(eventosMock.emit).toHaveBeenCalledWith('publicacion.stock-cambiado', { id_publicacion: 'pub-1' });
+    });
+
+    it('si la reserva no se concreta no avisa nada', async () => {
+      prismaMock.publicacion.updateMany.mockReset().mockResolvedValue({ count: 0 });
+
+      await expect(service.crear('u-1', { id_publicacion: 'pub-1', cantidad: 2 })).rejects.toThrow(
+        ConflictException,
+      );
+      expect(eventosMock.emit).not.toHaveBeenCalled();
     });
   });
 

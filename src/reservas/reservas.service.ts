@@ -10,7 +10,10 @@ import { Prisma } from '../generated/prisma/client';
 import { generarPin } from '../common/utils/seguridad';
 import { ZONA_HORARIA } from '../common/utils/fechas';
 import { CrearReservaDto } from './dto/crear-reserva.dto';
-
+import { ReservasEntrantesQueryDto } from './dto/reservas-entrantes-query.dto';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EVENTOS } from '../tiempo-real/evento';
+import { AccesoEstablecimientoService } from '../inventario/acceso-establecimiento.service';
 const INTENTOS_PIN = 3;
 
 /** Texto que ve el consumidor según el estado de su reserva (HU-016) */
@@ -55,7 +58,14 @@ type PedidoComprobante = Prisma.PedidoGetPayload<{ include: typeof INCLUDE_COMPR
 
 @Injectable()
 export class ReservasService {
-  constructor(private readonly prisma: PrismaService) {}
+  listarEntrantes(idEstablecimiento: string, sub: string, filtros: ReservasEntrantesQueryDto) {
+      throw new Error('Method not implemented.');
+  }
+   constructor(
+    private readonly prisma: PrismaService,
+    private readonly acceso: AccesoEstablecimientoService,
+    private readonly eventos: EventEmitter2,
+  ) {}
 
   /** HU-015 + HU-016: reserva atómica y comprobante con PIN */
   async crear(idUsuario: string, dto: CrearReservaDto) {
@@ -161,6 +171,12 @@ export class ReservasService {
             include: INCLUDE_COMPROBANTE,
           });
         });
+
+        this.eventos.emit(EVENTOS.RESERVA_CREADA, {
+          id_pedido: pedido.id_pedido,
+          id_publicacion: dto.id_publicacion,
+        });
+        this.eventos.emit(EVENTOS.STOCK_CAMBIADO, { id_publicacion: dto.id_publicacion });
 
         return this.aComprobante(pedido);
       } catch (e: any) {

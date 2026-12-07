@@ -1,23 +1,29 @@
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { EventEmitterModule } from '@nestjs/event-emitter';
 import { PrismaModule } from './prisma/prisma.module';
 import { MailModule } from './mail/mail.module';
 import { AuthModule } from './auth/auth.module';
 import { ComerciosModule } from './comercios/comercios.module';
 import { CatalogosModule } from './catalogos/catalogos.module';
 import { InventarioModule } from './inventario/inventario.module';
+import { OfertasModule } from './ofertas/ofertas.module';
 import { ReservasModule } from './reservas/reservas.module';
+import { TiempoRealModule } from './tiempo-real/tiempo-real.module';
 
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
+    EventEmitterModule.forRoot(), // eventos internos del dominio (global)
     PrismaModule,
     MailModule,
     AuthModule,
     ComerciosModule,
     CatalogosModule,
     InventarioModule,
+    OfertasModule,
     ReservasModule,
+    TiempoRealModule,
   ],
 })
 export class AppModule {}

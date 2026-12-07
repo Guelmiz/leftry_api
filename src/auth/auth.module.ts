@@ -23,6 +23,8 @@ import { RolesGuard } from './guards/roles.guard';
     // Guards globales: primero autenticación, luego autorización por rol
     { provide: APP_GUARD, useClass: JwtAuthGuard },
     { provide: APP_GUARD, useClass: RolesGuard },
+    
   ],
+    exports: [JwtModule],
 })
 export class AuthModule {}

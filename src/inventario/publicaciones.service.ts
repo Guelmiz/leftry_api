@@ -4,7 +4,8 @@ import { AccesoEstablecimientoService } from './acceso-establecimiento.service';
 import { CrearPublicacionDto } from './dto/crear-publicacion.dto';
 import { horaDeColumna, partesLocales } from '../common/utils/fechas';
 import { ActualizarPublicacionDto } from './dto/actualizar-publicacion.dto';
-
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EVENTOS } from '../tiempo-real/evento';
 const NOMBRES_DIA = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
 
 @Injectable()
@@ -12,6 +13,7 @@ export class PublicacionesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly acceso: AccesoEstablecimientoService,
+    private readonly eventos: EventEmitter2,
   ) {}
 
   /** HU-007: registro de publicación de excedentes */
@@ -137,8 +139,7 @@ export class PublicacionesService {
     }
     const delta = dto.cantidad_total !== undefined ? dto.cantidad_total - pub.cantidad_inicial : 0;
 
-    return this.prisma.$transaction(async (tx) => {
-      // Actualización condicional: solo se aplica si nadie cambió la publicación mientras tanto.
+    const resultado = await this.prisma.$transaction(async (tx) => {      // Actualización condicional: solo se aplica si nadie cambió la publicación mientras tanto.
       // "cantidad_disponible >= -delta" garantiza que una reducción no deje el disponible en negativo,
       // aunque haya entrado una reserva entre la lectura y esta instrucción.
       const { count } = await tx.publicacion.updateMany({
@@ -183,6 +184,8 @@ export class PublicacionesService {
 
       return actualizada;
     });
+    this.eventos.emit(EVENTOS.STOCK_CAMBIADO, { id_publicacion: idPublicacion });
+    return resultado;
   }
   private async validarCierreDelLocal(idEstablecimiento: string, finRetiro: Date) {
     const { dia, hora } = partesLocales(finRetiro);
