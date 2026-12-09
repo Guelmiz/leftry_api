@@ -3,7 +3,13 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
 import { TiempoRealGateway } from './tiempo-real.gateway';
 import { EVENTOS } from './evento';
-import type { PedidoEntregadoEvento, ReservaCreadaEvento, StockCambiadoEvento } from './evento';
+import type {
+  PedidoEntregadoEvento,
+  ReservaCanceladaEvento,
+  ReservaCreadaEvento,
+  StockCambiadoEvento,
+} from './evento';
+
 /** Traduce los eventos del dominio en mensajes de tiempo real y alertas persistentes */
 @Injectable()
 export class TiempoRealListener {
@@ -96,7 +102,8 @@ export class TiempoRealListener {
       this.logger.error(`No se pudo notificar la reserva ${id_pedido}`, e as Error);
     }
   }
-    /** HU-019: confirma la entrega al consumidor y actualiza el panel del comercio */
+
+  /** HU-019: confirma la entrega al consumidor y actualiza el panel del comercio */
   @OnEvent(EVENTOS.PEDIDO_ENTREGADO, { async: true })
   async alEntregarPedido({ id_pedido, id_establecimiento }: PedidoEntregadoEvento) {
     try {
@@ -130,21 +137,35 @@ export class TiempoRealListener {
         },
       });
 
-      const cambio = { id_pedido: p.id_pedido, estado: 'ENTREGADA', fecha_canje: p.ticket?.fecha_canje ?? null };
+      const fechaCanje = p.ticket?.fecha_canje ?? null;
       this.gateway.emitirAUsuario(p.id_usuario, 'pedido-actualizado', {
-        id_pedido: cambio.id_pedido,
-        estado: cambio.estado,
+        id_pedido: p.id_pedido,
+        estado: 'ENTREGADA',
         estado_visual: 'Canjeado',
-        fecha_canje: cambio.fecha_canje,
+        fecha_canje: fechaCanje,
       });
       this.gateway.emitirReservaActualizada(id_establecimiento, {
-        id_pedido: cambio.id_pedido,
-        estado: cambio.estado,
+        id_pedido: p.id_pedido,
+        estado: 'ENTREGADA',
         estado_visual: 'Entregado',
-        fecha_canje: cambio.fecha_canje,
+        fecha_canje: fechaCanje,
       });
     } catch (e) {
       this.logger.error(`No se pudo notificar la entrega del pedido ${id_pedido}`, e as Error);
+    }
+  }
+
+  /** HU-017: la reserva cancelada sale de los pendientes del panel del comercio */
+  @OnEvent(EVENTOS.RESERVA_CANCELADA, { async: true })
+  async alCancelarReserva({ id_pedido, id_establecimiento }: ReservaCanceladaEvento) {
+    try {
+      this.gateway.emitirReservaActualizada(id_establecimiento, {
+        id_pedido,
+        estado: 'CANCELADA_USUARIO',
+        estado_visual: 'Cancelado por el cliente',
+      });
+    } catch (e) {
+      this.logger.error(`No se pudo notificar la cancelación del pedido ${id_pedido}`, e as Error);
     }
   }
 }

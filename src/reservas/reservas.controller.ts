@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -14,6 +14,7 @@ import { ReservasService } from './reservas.service';
 import { Roles, UsuarioActual } from '../auth/auth.decorators';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { CrearReservaDto } from './dto/crear-reserva.dto';
+import { CancelarReservaDto } from './dto/cancelar-reserva.dto';
 
 @ApiTags('Reservas (consumidor)')
 @ApiBearerAuth()
@@ -46,5 +47,15 @@ export class ReservasController {
   @ApiNotFoundResponse({ description: 'La reserva no existe o pertenece a otro consumidor' })
   obtener(@Param('id', ParseUUIDPipe) idPedido: string, @UsuarioActual() usuario: JwtPayload) {
     return this.reservas.obtenerMia(idPedido, usuario.sub);
+  }
+  @Post(':id/cancelar')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'HU-017: Cancelar una reserva propia (devuelve el stock)' })
+  cancelar(
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: CancelarReservaDto,
+    @UsuarioActual() usuario: JwtPayload,
+  ) {
+    return this.reservas.cancelar(id, usuario.sub, dto);
   }
 }

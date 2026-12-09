@@ -135,4 +135,14 @@ describe('TiempoRealListener', () => {
       fecha_canje: fechaCanje,
     });
   });
+    // ============================================================= HU-017
+  it('al cancelarse una reserva actualiza el panel del comercio', async () => {
+    await listener.alCancelarReserva({ id_pedido: 'ped-1', id_establecimiento: 'e-1' });
+
+    expect(gatewayMock.emitirReservaActualizada).toHaveBeenCalledWith('e-1', {
+      id_pedido: 'ped-1',
+      estado: 'CANCELADA_USUARIO',
+      estado_visual: 'Cancelado por el cliente',
+    });
+  });
 });
