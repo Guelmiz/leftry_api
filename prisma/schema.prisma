@@ -480,6 +480,8 @@ model Pedido {
   estado             TE_Pedido @default(PENDIENTE_RETIRO)
   motivo_cancelacion String?   @db.Text
   cancelacion_tardia Boolean   @default(false)
+  porcentaje_comision Decimal?  @db.Decimal(5, 2)  // fotografía de la tasa al entregar (HU-019)
+  monto_comision      Decimal?  @db.Decimal(10, 2) // comisión sobre el valor de venta final
 
   consumidor     Usuario           @relation(fields: [id_usuario], references: [id_usuario], onDelete: Restrict)
   publicacion    Publicacion       @relation(fields: [id_publicacion], references: [id_publicacion], onDelete: Restrict)

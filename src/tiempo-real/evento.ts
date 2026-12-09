@@ -2,6 +2,7 @@
 export const EVENTOS = {
   RESERVA_CREADA: 'reserva.creada',
   STOCK_CAMBIADO: 'publicacion.stock-cambiado',
+  PEDIDO_ENTREGADO: 'pedido.entregado',
 } as const;
 
 export interface ReservaCreadaEvento {
@@ -11,4 +12,9 @@ export interface ReservaCreadaEvento {
 
 export interface StockCambiadoEvento {
   id_publicacion: string;
+}
+
+export interface PedidoEntregadoEvento {
+  id_pedido: string;
+  id_establecimiento: string;
 }

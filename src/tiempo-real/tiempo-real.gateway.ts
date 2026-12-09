@@ -2,6 +2,7 @@ import { HttpException, Logger } from '@nestjs/common';
 import {
   ConnectedSocket,
   MessageBody,
+  OnGatewayConnection,
   OnGatewayInit,
   SubscribeMessage,
   WebSocketGateway,
@@ -18,6 +19,7 @@ import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 const SALA_CATALOGO = 'catalogo';
 const salaPublicacion = (id: string) => `publicacion:${id}`;
 const salaEstablecimiento = (id: string) => `establecimiento:${id}`;
+const salaUsuario = (id: string) => `usuario:${id}`;
 
 /**
  * Canal de tiempo real (RNF-002).
@@ -52,6 +54,21 @@ export class TiempoRealGateway implements OnGatewayInit {
         .then(() => next())
         .catch(() => next()); // nunca se rechaza la conexión: queda como anónima
     });
+    
+  }
+
+    emitirAUsuario(idUsuario: string, evento: string, datos: Record<string, unknown>) {
+    this.servidor.to(salaUsuario(idUsuario)).emit(evento, datos);
+  }
+
+  emitirReservaActualizada(idEstablecimiento: string, datos: Record<string, unknown>) {
+    this.servidor.to(salaEstablecimiento(idEstablecimiento)).emit('reserva-actualizada', datos);
+  }
+  
+    /** Cada usuario autenticado entra a su sala privada (ej. "Mis reservas" del consumidor) */
+  handleConnection(cliente: Socket) {
+    const usuario = cliente.data.usuario as JwtPayload | undefined;
+    if (usuario) cliente.join(salaUsuario(usuario.sub));
   }
 
   private async identificar(cliente: Socket) {

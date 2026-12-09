@@ -3,8 +3,7 @@ import { OnEvent } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
 import { TiempoRealGateway } from './tiempo-real.gateway';
 import { EVENTOS } from './evento';
-import type { ReservaCreadaEvento, StockCambiadoEvento } from './evento';
-
+import type { PedidoEntregadoEvento, ReservaCreadaEvento, StockCambiadoEvento } from './evento';
 /** Traduce los eventos del dominio en mensajes de tiempo real y alertas persistentes */
 @Injectable()
 export class TiempoRealListener {
@@ -95,6 +94,57 @@ export class TiempoRealListener {
       });
     } catch (e) {
       this.logger.error(`No se pudo notificar la reserva ${id_pedido}`, e as Error);
+    }
+  }
+    /** HU-019: confirma la entrega al consumidor y actualiza el panel del comercio */
+  @OnEvent(EVENTOS.PEDIDO_ENTREGADO, { async: true })
+  async alEntregarPedido({ id_pedido, id_establecimiento }: PedidoEntregadoEvento) {
+    try {
+      const p = await this.prisma.pedido.findUnique({
+        where: { id_pedido },
+        select: {
+          id_pedido: true,
+          id_usuario: true,
+          cantidad: true,
+          ticket: { select: { fecha_canje: true } },
+          publicacion: {
+            select: {
+              producto: {
+                select: { titulo: true, establecimiento: { select: { nombre_establecimiento: true } } },
+              },
+            },
+          },
+        },
+      });
+      if (!p) return;
+
+      const producto = p.publicacion.producto;
+
+      await this.prisma.notificacion.create({
+        data: {
+          id_usuario: p.id_usuario,
+          id_pedido: p.id_pedido,
+          tipo: 'PEDIDO_ENTREGADO',
+          titulo: 'Pedido entregado',
+          mensaje: `Retiraste ${p.cantidad} × ${producto.titulo} en ${producto.establecimiento.nombre_establecimiento}. ¡Gracias por ayudar a reducir el desperdicio de alimentos!`,
+        },
+      });
+
+      const cambio = { id_pedido: p.id_pedido, estado: 'ENTREGADA', fecha_canje: p.ticket?.fecha_canje ?? null };
+      this.gateway.emitirAUsuario(p.id_usuario, 'pedido-actualizado', {
+        id_pedido: cambio.id_pedido,
+        estado: cambio.estado,
+        estado_visual: 'Canjeado',
+        fecha_canje: cambio.fecha_canje,
+      });
+      this.gateway.emitirReservaActualizada(id_establecimiento, {
+        id_pedido: cambio.id_pedido,
+        estado: cambio.estado,
+        estado_visual: 'Entregado',
+        fecha_canje: cambio.fecha_canje,
+      });
+    } catch (e) {
+      this.logger.error(`No se pudo notificar la entrega del pedido ${id_pedido}`, e as Error);
     }
   }
 }
