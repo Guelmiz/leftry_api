@@ -208,4 +208,104 @@ export class PublicacionesService {
       );
     }
   }
+    // ============================================================= HU-012
+  /** Oculta la oferta del catálogo; las reservas ya hechas se mantienen */
+  async pausar(idPublicacion: string, idUsuario: string, motivo?: string) {
+    const pub = await this.obtenerGestionable(idPublicacion, idUsuario);
+    if (pub.estado !== 'ACTIVA') {
+      throw new ConflictException(`Solo se puede pausar una publicación activa (estado actual: ${pub.estado})`);
+    }
+
+    await this.cambiarEstado(
+      pub.id_publicacion,
+      idUsuario,
+      'ACTIVA',
+      'PAUSADA',
+      motivo ? `Pausada: ${motivo}` : 'Pausada por el comercio',
+    );
+
+    return {
+      id_publicacion: pub.id_publicacion,
+      estado: 'PAUSADA',
+      mensaje: 'La oferta dejó de mostrarse en el catálogo. Las reservas existentes se mantienen.',
+    };
+  }
+
+  /** Vuelve a publicar la oferta (o la deja AGOTADA si ya no tiene stock) */
+  async reanudar(idPublicacion: string, idUsuario: string) {
+    const pub = await this.obtenerGestionable(idPublicacion, idUsuario);
+    if (pub.estado !== 'PAUSADA') {
+      throw new ConflictException(`Solo se puede reanudar una publicación pausada (estado actual: ${pub.estado})`);
+    }
+    if (pub.fin_retiro.getTime() <= Date.now()) {
+      throw new ConflictException('La ventana de retiro ya terminó; la publicación no puede reanudarse');
+    }
+
+    const nuevoEstado = pub.cantidad_disponible > 0 ? 'ACTIVA' : 'AGOTADA';
+    await this.cambiarEstado(
+      pub.id_publicacion,
+      idUsuario,
+      'PAUSADA',
+      nuevoEstado,
+      nuevoEstado === 'ACTIVA' ? 'Reanudada por el comercio' : 'Reanudada sin stock disponible',
+    );
+
+    return {
+      id_publicacion: pub.id_publicacion,
+      estado: nuevoEstado,
+      mensaje:
+        nuevoEstado === 'ACTIVA'
+          ? 'La oferta volvió a mostrarse en el catálogo.'
+          : 'La oferta se reanudó, pero no tiene unidades disponibles.',
+    };
+  }
+
+  /** Publicación existente cuyo establecimiento gestiona el usuario */
+  private async obtenerGestionable(idPublicacion: string, idUsuario: string) {
+    const pub = await this.prisma.publicacion.findUnique({
+      where: { id_publicacion: idPublicacion },
+      select: {
+        id_publicacion: true,
+        estado: true,
+        cantidad_disponible: true,
+        fin_retiro: true,
+        producto: { select: { id_establecimiento: true } },
+      },
+    });
+    if (!pub) throw new NotFoundException('La publicación no existe');
+
+    await this.acceso.verificarGestion(pub.producto.id_establecimiento, idUsuario);
+    return pub;
+  }
+
+  /** Transición atómica condicionada al estado esperado, con historial y aviso en vivo */
+  private async cambiarEstado(
+    idPublicacion: string,
+    idUsuario: string,
+    desde: 'ACTIVA' | 'PAUSADA',
+    hacia: 'ACTIVA' | 'PAUSADA' | 'AGOTADA',
+    observacion: string,
+  ) {
+    await this.prisma.$transaction(async (tx) => {
+      const { count } = await tx.publicacion.updateMany({
+        where: { id_publicacion: idPublicacion, estado: desde },
+        data: { estado: hacia },
+      });
+      if (count === 0) {
+        throw new ConflictException('La publicación cambió de estado; actualice la vista');
+      }
+
+      await tx.historialPublicacion.create({
+        data: {
+          id_publicacion: idPublicacion,
+          id_usuario: idUsuario,
+          estado_anterior: desde,
+          estado_nuevo: hacia,
+          observacion,
+        },
+      });
+    });
+
+    this.eventos.emit(EVENTOS.STOCK_CAMBIADO, { id_publicacion: idPublicacion });
+  }
 }
