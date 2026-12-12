@@ -25,4 +25,14 @@ export class MailService {
     // TODO: reemplazar por envío real de correo
     this.logger.log(`[DEV] Rechazo para ${nombre} <${correo}>: el comercio "${comercio}" fue rechazado. Motivo: ${motivo}`);
   }
+    /** HU-004: invitación al encargado para establecer su contraseña */
+  async enviarInvitacionEncargado(correo: string, nombre: string, establecimiento: string, token: string) {
+    const enlace = `${process.env.FRONTEND_URL ?? 'http://localhost:3001'}/restablecer-contrasena?token=${token}`;
+    // Mientras no haya proveedor de correo real, se registra en el log
+    console.log(
+      `[MAIL] Para: ${correo}\n` +
+        `Asunto: Te asignaron como encargado de ${establecimiento} en Leftry\n` +
+        `Hola ${nombre}: establece tu contraseña (válido 72 h): ${enlace}`,
+    );
+  }
 }
