@@ -1,4 +1,4 @@
-import { Body, Controller, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Get, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import {
   ApiBadRequestResponse,
   ApiBearerAuth,
@@ -74,5 +74,14 @@ export class PublicacionesController {
   @ApiConflictResponse({ description: 'No está PAUSADA o su ventana de retiro ya terminó' })
   reanudar(@Param('id', ParseUUIDPipe) id: string, @UsuarioActual() usuario: JwtPayload) {
     return this.publicaciones.reanudar(id, usuario.sub);
+  }
+    // ============================================================= HU-009
+  @Get(':id')
+  @ApiOperation({ summary: 'Detalle de una publicación con métricas e historial de estados (HU-009)' })
+  @ApiOkResponse({ description: 'Publicación, métricas e historial cronológico con autor de cada cambio' })
+  @ApiForbiddenResponse({ description: 'No administra el establecimiento de la publicación' })
+  @ApiNotFoundResponse({ description: 'La publicación no existe' })
+  detalle(@Param('id', ParseUUIDPipe) id: string, @UsuarioActual() usuario: JwtPayload) {
+    return this.publicaciones.detalleParaComercio(id, usuario.sub);
   }
 }

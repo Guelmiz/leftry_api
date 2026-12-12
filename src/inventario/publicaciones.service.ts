@@ -6,7 +6,89 @@ import { horaDeColumna, partesLocales } from '../common/utils/fechas';
 import { ActualizarPublicacionDto } from './dto/actualizar-publicacion.dto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { EVENTOS } from '../tiempo-real/evento';
+import { ListarPublicacionesQueryDto } from './dto/listar-publicaciones-query.dto';
 const NOMBRES_DIA = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
+
+// ---------------------------------------------------------------- Historial del comercio (HU-009)
+const ESTADOS_COMERCIO_CONSULTA = ['ACTIVO', 'SUSPENDIDO']; // un comercio suspendido aún consulta su historial
+const POR_PAGINA_DEFECTO = 20;
+const ESTADOS_PEDIDO_ENTREGADO = ['ENTREGADA', 'EN_INCIDENCIA'];
+const ESTADOS_PEDIDO_CANCELADO = ['CANCELADA_USUARIO', 'CANCELADA_COMERCIO'];
+
+interface FilaPedidosAgrupados {
+  id_publicacion: string;
+  estado: string;
+  _sum: { cantidad: number | null; total: unknown };
+}
+
+/** Rango de días calendario de Managua → filtro UTC sobre inicio_retiro */
+function filtroRangoRetiro(desde?: string, hasta?: string) {
+  if (!desde && !hasta) return undefined;
+  const UN_DIA = 24 * 3_600_000;
+  const gte = desde ? new Date(`${desde}T00:00:00.000-06:00`) : undefined;
+  const lt = hasta ? new Date(new Date(`${hasta}T00:00:00.000-06:00`).getTime() + UN_DIA) : undefined;
+  if (gte && lt && gte >= lt) {
+    throw new BadRequestException('La fecha "desde" no puede ser posterior a "hasta"');
+  }
+  return { ...(gte ? { gte } : {}), ...(lt ? { lt } : {}) };
+}
+
+/** Métricas de resultado de una publicación a partir de sus pedidos agrupados por estado */
+function calcularMetricas(cantidadInicial: number, filas: FilaPedidosAgrupados[]) {
+  let reservadas = 0;
+  let entregadas = 0;
+  let pendientes = 0;
+  let canceladas = 0;
+  let noRetiradas = 0;
+  let ingresos = 0;
+
+  for (const f of filas) {
+    const unidades = f._sum.cantidad ?? 0;
+    if (ESTADOS_PEDIDO_CANCELADO.includes(f.estado)) {
+      canceladas += unidades;
+      continue;
+    }
+    reservadas += unidades;
+    if (ESTADOS_PEDIDO_ENTREGADO.includes(f.estado)) {
+      entregadas += unidades;
+      ingresos += Number(f._sum.total ?? 0);
+    }
+    if (f.estado === 'PENDIENTE_RETIRO') pendientes += unidades;
+    if (f.estado === 'NO_RETIRADA') noRetiradas += unidades;
+  }
+
+  return {
+    unidades_reservadas: reservadas,
+    unidades_entregadas: entregadas,
+    unidades_pendientes: pendientes,
+    unidades_canceladas: canceladas,
+    unidades_no_retiradas: noRetiradas,
+    ingresos: Math.round(ingresos * 100) / 100,
+    porcentaje_rescatado: cantidadInicial > 0 ? Math.round((entregadas / cantidadInicial) * 1000) / 10 : 0,
+  };
+}
+
+/** Campos comunes del listado y del detalle */
+const SELECT_PUBLICACION_COMERCIO = {
+  id_publicacion: true,
+  estado: true,
+  precio_original: true,
+  precio_oferta: true,
+  cantidad_inicial: true,
+  cantidad_disponible: true,
+  fecha_elaboracion: true,
+  inicio_retiro: true,
+  fin_retiro: true,
+  fecha_creacion: true,
+  producto: {
+    select: {
+      id_establecimiento: true,
+      titulo: true,
+      imagen_url: true,
+      categoria: { select: { nombre_categoria: true } },
+    },
+  },
+} as const;
 
 @Injectable()
 export class PublicacionesService {
@@ -307,5 +389,132 @@ export class PublicacionesService {
     });
 
     this.eventos.emit(EVENTOS.STOCK_CAMBIADO, { id_publicacion: idPublicacion });
+  }
+    // ============================================================= HU-009
+  /** Panel del comercio: todas sus publicaciones con filtros, paginación y métricas */
+  async listarPorEstablecimiento(idEstablecimiento: string, idUsuario: string, q: ListarPublicacionesQueryDto) {
+    await this.acceso.verificarGestion(idEstablecimiento, idUsuario, ESTADOS_COMERCIO_CONSULTA as any);
+
+    const rango = filtroRangoRetiro(q.desde, q.hasta);
+    const pagina = q.pagina ?? 1;
+    const porPagina = q.por_pagina ?? POR_PAGINA_DEFECTO;
+
+    const where = {
+      producto: { id_establecimiento: idEstablecimiento },
+      ...(q.estado ? { estado: q.estado as any } : {}),
+      ...(rango ? { inicio_retiro: rango } : {}),
+    };
+
+    const [total, publicaciones] = await Promise.all([
+      this.prisma.publicacion.count({ where }),
+      this.prisma.publicacion.findMany({
+        where,
+        select: SELECT_PUBLICACION_COMERCIO,
+        orderBy: { inicio_retiro: 'desc' },
+        skip: (pagina - 1) * porPagina,
+        take: porPagina,
+      }),
+    ]);
+
+    if (publicaciones.length === 0) {
+      return { total, pagina, por_pagina: porPagina, datos: [] };
+    }
+
+    const filas = await this.pedidosAgrupados(publicaciones.map((p) => p.id_publicacion));
+
+    return {
+      total,
+      pagina,
+      por_pagina: porPagina,
+      datos: publicaciones.map((p) =>
+        this.aResumenComercio(p, filas.filter((f) => f.id_publicacion === p.id_publicacion)),
+      ),
+    };
+  }
+
+  /** Detalle de una publicación para el comercio, con su historial de estados */
+  async detalleParaComercio(idPublicacion: string, idUsuario: string) {
+    const pub = await this.prisma.publicacion.findUnique({
+      where: { id_publicacion: idPublicacion },
+      select: {
+        ...SELECT_PUBLICACION_COMERCIO,
+        historial: {
+          orderBy: { fecha: 'asc' },
+          select: {
+            estado_anterior: true,
+            estado_nuevo: true,
+            fecha: true,
+            observacion: true,
+            cambiado_por: { select: { persona: { select: { nombre_completo: true } } } },
+          },
+        },
+      },
+    });
+    if (!pub) throw new NotFoundException('La publicación no existe');
+
+    await this.acceso.verificarGestion(
+      pub.producto.id_establecimiento,
+      idUsuario,
+      ESTADOS_COMERCIO_CONSULTA as any,
+    );
+
+    const filas = await this.pedidosAgrupados([pub.id_publicacion]);
+
+    return {
+      ...this.aResumenComercio(pub, filas),
+      fecha_elaboracion: pub.fecha_elaboracion,
+      historial: pub.historial.map((h) => ({
+        estado_anterior: h.estado_anterior,
+        estado_nuevo: h.estado_nuevo,
+        fecha: h.fecha,
+        observacion: h.observacion,
+        autor: h.cambiado_por.persona.nombre_completo,
+      })),
+    };
+  }
+
+  /** Una sola consulta agregada para las métricas de varias publicaciones */
+  private async pedidosAgrupados(ids: string[]): Promise<FilaPedidosAgrupados[]> {
+    const filas = await this.prisma.pedido.groupBy({
+      by: ['id_publicacion', 'estado'],
+      where: { id_publicacion: { in: ids } },
+      _sum: { cantidad: true, total: true },
+    });
+    return filas as unknown as FilaPedidosAgrupados[];
+  }
+
+  private aResumenComercio(
+    p: {
+      id_publicacion: string;
+      estado: string;
+      precio_original: unknown;
+      precio_oferta: unknown;
+      cantidad_inicial: number;
+      cantidad_disponible: number;
+      inicio_retiro: Date;
+      fin_retiro: Date;
+      fecha_creacion: Date;
+      producto: { titulo: string; imagen_url: string | null; categoria: { nombre_categoria: string } };
+    },
+    filas: FilaPedidosAgrupados[],
+  ) {
+    const original = Number(p.precio_original);
+    const oferta = Number(p.precio_oferta);
+    return {
+      id_publicacion: p.id_publicacion,
+      titulo: p.producto.titulo,
+      imagen_url: p.producto.imagen_url,
+      categoria: p.producto.categoria.nombre_categoria,
+      estado: p.estado,
+      precio_original: original,
+      precio_oferta: oferta,
+      descuento_pct: Math.round((1 - oferta / original) * 100),
+      cantidad_inicial: p.cantidad_inicial,
+      cantidad_disponible: p.cantidad_disponible,
+      inicio_retiro: p.inicio_retiro,
+      fin_retiro: p.fin_retiro,
+      fecha_creacion: p.fecha_creacion,
+      metricas: calcularMetricas(p.cantidad_inicial, filas),
+    };
   }
 }
