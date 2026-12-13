@@ -85,6 +85,11 @@ export class TiempoRealListener {
           mensaje: `${persona.nombre_completo} reservó ${p.cantidad} × ${p.publicacion.producto.titulo} (C$ ${total.toFixed(2)})`,
         },
       });
+         this.gateway.emitirAUsuario(est.id_encargado, 'notificacion-nueva', {
+        tipo: 'NUEVO_PEDIDO',
+        titulo: 'Nueva reserva',
+        id_pedido: p.id_pedido,
+      });
 
       this.gateway.emitirReservaEntrante(est.id_establecimiento, {
         id_pedido: p.id_pedido,
@@ -135,6 +140,11 @@ export class TiempoRealListener {
           titulo: 'Pedido entregado',
           mensaje: `Retiraste ${p.cantidad} × ${producto.titulo} en ${producto.establecimiento.nombre_establecimiento}. ¡Gracias por ayudar a reducir el desperdicio de alimentos!`,
         },
+      });
+        this.gateway.emitirAUsuario(p.id_usuario, 'notificacion-nueva', {
+        tipo: 'PEDIDO_ENTREGADO',
+        titulo: 'Pedido entregado',
+        id_pedido: p.id_pedido,
       });
 
       const fechaCanje = p.ticket?.fecha_canje ?? null;

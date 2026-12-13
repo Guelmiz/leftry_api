@@ -145,4 +145,16 @@ describe('TiempoRealListener', () => {
       estado_visual: 'Cancelado por el cliente',
     });
   });
+    // ============================================================= Campana en tiempo real
+  it('al guardar una notificación avisa al destinatario para actualizar su campana', async () => {
+    prismaMock.pedido.findUnique.mockResolvedValue(pedidoReservado());
+
+    await listener.alCrearReserva({ id_pedido: 'ped-1', id_publicacion: 'pub-1' });
+
+    expect(gatewayMock.emitirAUsuario).toHaveBeenCalledWith('enc-1', 'notificacion-nueva', {
+      tipo: 'NUEVO_PEDIDO',
+      titulo: 'Nueva reserva',
+      id_pedido: 'ped-1',
+    });
+  });
 });

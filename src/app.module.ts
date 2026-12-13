@@ -12,6 +12,7 @@ import { ReservasModule } from './reservas/reservas.module';
 import { TiempoRealModule } from './tiempo-real/tiempo-real.module';
 import { ReportesModule } from './reportes/reportes.module';
 import { ConsumidoresModule } from './consumidores/consumidores.module';
+import { NotificacionesModule } from './notificaciones/notificaciones.module';
 @Module({
   imports: [
     ConfigModule.forRoot({ isGlobal: true }),
@@ -26,7 +27,8 @@ import { ConsumidoresModule } from './consumidores/consumidores.module';
     ReservasModule,
     TiempoRealModule,
     ReportesModule,
-    ConsumidoresModule
+    ConsumidoresModule,
+    NotificacionesModule
   ],
 })
 export class AppModule {}
