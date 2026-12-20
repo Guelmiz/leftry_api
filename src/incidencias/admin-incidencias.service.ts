@@ -1,14 +1,27 @@
 import { ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../prisma/prisma.service';
+import { Prisma } from '../generated/prisma/client';
+import { EVENTOS } from '../tiempo-real/evento';
 import { ListarIncidenciasAdminQueryDto, ResolverIncidenciaDto } from './dto/admin-incidencias.dto';
 
 const ESTADOS_ACTIVOS = ['ABIERTA', 'EN_REVISION'] as const;
+const PUBLICACIONES_VIGENTES = ['ACTIVA', 'AGOTADA', 'PAUSADA'] as const;
 const POR_PAGINA_DEFECTO = 20;
 const DIAS_SUSPENSION_CONSUMIDOR = 7;
 const MS_POR_DIA = 24 * 3_600_000;
 
+// ---------------------------------------------------------------- Regla D5
+const LIMITE_PENALIZACIONES_COMERCIO = 3;
+const DIAS_VENTANA_PENALIZACIONES = 30;
+
 type Resultado = ResolverIncidenciaDto['resultado'];
+type Tx = Prisma.TransactionClient;
+
+interface EfectosSuspension {
+  publicaciones: string[];
+  reservas_canceladas: number;
+}
 
 const RESULTADO_LEGIBLE: Record<Resultado, string> = {
   SIN_PENALIZACION: 'sin penalización',
@@ -31,7 +44,7 @@ export function estadoFinalPedido(estadoActual: string, resultado: Resultado): s
   return null;
 }
 
-/** HU-023: revisión y resolución de incidencias por el administrador */
+/** HU-023: revisión y resolución de incidencias, regla D5 y reactivación de comercios */
 @Injectable()
 export class AdminIncidenciasService {
   constructor(
@@ -192,7 +205,7 @@ export class AdminIncidenciasService {
     const est = pedido.publicacion.producto.establecimiento;
     const nuevoEstadoPedido = estadoFinalPedido(pedido.estado, dto.resultado);
 
-    await this.prisma.$transaction(async (tx) => {
+    const suspension = await this.prisma.$transaction(async (tx) => {
       // 1. Cierre condicionado: si otro administrador la cerró antes, no se repite nada
       const { count } = await tx.incidencia.updateMany({
         where: { id_incidencia: idIncidencia, estado: { in: [...ESTADOS_ACTIVOS] } },
@@ -256,7 +269,14 @@ export class AdminIncidenciasService {
           mensaje,
         })),
       });
+
+      // 5. Regla D5: reincidencia del comercio
+      return dto.resultado === 'PENALIZAR_COMERCIO'
+        ? this.evaluarReglaD5(tx, est.id_comercio, idAdmin, ahora)
+        : null;
     });
+
+    if (suspension) this.retirarDelCatalogo(suspension.publicaciones);
 
     return {
       id_incidencia: idIncidencia,
@@ -265,6 +285,183 @@ export class AdminIncidenciasService {
       fecha_resolucion: ahora,
       id_pedido: pedido.id_pedido,
       estado_pedido: nuevoEstadoPedido ?? pedido.estado,
+      comercio_suspendido: suspension !== null,
     };
+  }
+
+  // ============================================================= Suspensión manual y reactivación
+  async suspenderComercio(idComercio: string, idAdmin: string, motivo: string) {
+    const comercio = await this.prisma.comercio.findUnique({
+      where: { id_comercio: idComercio },
+      select: { estado: true },
+    });
+    if (!comercio) throw new NotFoundException('El comercio no existe');
+    if (comercio.estado !== 'ACTIVO') {
+      throw new ConflictException(`Solo se puede suspender un comercio activo (estado actual: ${comercio.estado})`);
+    }
+
+    const ahora = new Date();
+    const efectos = await this.prisma.$transaction((tx) =>
+      this.suspenderEnTransaccion(tx, idComercio, idAdmin, motivo.trim(), ahora),
+    );
+    if (!efectos) throw new ConflictException('El comercio cambió de estado; actualice la vista');
+
+    this.retirarDelCatalogo(efectos.publicaciones);
+    return {
+      id_comercio: idComercio,
+      estado: 'SUSPENDIDO',
+      publicaciones_suspendidas: efectos.publicaciones.length,
+      reservas_canceladas: efectos.reservas_canceladas,
+    };
+  }
+
+  /** D5: la reactivación es manual; las publicaciones suspendidas no se reactivan solas */
+  async reactivarComercio(idComercio: string, motivo?: string) {
+    const { count } = await this.prisma.comercio.updateMany({
+      where: { id_comercio: idComercio, estado: 'SUSPENDIDO' },
+      data: {
+        estado: 'ACTIVO',
+        motivo_estado: `Reactivado por la administración${motivo ? `: ${motivo.trim()}` : ''}`,
+        fecha_cambio_estado: new Date(),
+      },
+    });
+    if (count === 0) {
+      const existe = await this.prisma.comercio.findUnique({
+        where: { id_comercio: idComercio },
+        select: { estado: true },
+      });
+      if (!existe) throw new NotFoundException('El comercio no existe');
+      throw new ConflictException(`El comercio no está suspendido (estado actual: ${existe.estado})`);
+    }
+    return {
+      id_comercio: idComercio,
+      estado: 'ACTIVO',
+      mensaje: 'Comercio reactivado. Sus publicaciones anteriores siguen suspendidas: debe volver a publicar.',
+    };
+  }
+
+  // ============================================================= Auxiliares
+  /** Cuenta las penalizaciones del comercio en la ventana (incluida la actual) y suspende si alcanza el límite */
+  private async evaluarReglaD5(tx: Tx, idComercio: string, idAdmin: string, ahora: Date) {
+    const penalizaciones = await tx.incidencia.count({
+      where: {
+        estado: 'CERRADA',
+        resultado: 'PENALIZAR_COMERCIO',
+        fecha_resolucion: { gte: new Date(ahora.getTime() - DIAS_VENTANA_PENALIZACIONES * MS_POR_DIA) },
+        pedido: { publicacion: { producto: { establecimiento: { id_comercio: idComercio } } } },
+      },
+    });
+    if (penalizaciones < LIMITE_PENALIZACIONES_COMERCIO) return null;
+
+    return this.suspenderEnTransaccion(
+      tx,
+      idComercio,
+      idAdmin,
+      `Suspensión automática: ${penalizaciones} incidencias penalizadas en los últimos ${DIAS_VENTANA_PENALIZACIONES} días`,
+      ahora,
+    );
+  }
+
+  /** Efectos de la suspensión de un comercio; devuelve null si no estaba ACTIVO */
+  private async suspenderEnTransaccion(
+    tx: Tx,
+    idComercio: string,
+    idAdmin: string,
+    motivo: string,
+    ahora: Date,
+  ): Promise<EfectosSuspension | null> {
+    // 1. Comercio: condicionado a ACTIVO (si ya estaba suspendido, no se repite nada)
+    const { count } = await tx.comercio.updateMany({
+      where: { id_comercio: idComercio, estado: 'ACTIVO' },
+      data: { estado: 'SUSPENDIDO', motivo_estado: motivo, fecha_cambio_estado: ahora },
+    });
+    if (count === 0) return null;
+
+    // 2. Publicaciones vigentes de todos sus locales → SUSPENDIDA
+    const publicaciones = await tx.publicacion.findMany({
+      where: {
+        estado: { in: [...PUBLICACIONES_VIGENTES] },
+        producto: { establecimiento: { id_comercio: idComercio } },
+      },
+      select: { id_publicacion: true, estado: true },
+    });
+    if (publicaciones.length > 0) {
+      await tx.publicacion.updateMany({
+        where: {
+          id_publicacion: { in: publicaciones.map((p) => p.id_publicacion) },
+          estado: { in: [...PUBLICACIONES_VIGENTES] },
+        },
+        data: { estado: 'SUSPENDIDA' },
+      });
+      await tx.historialPublicacion.createMany({
+        data: publicaciones.map((p) => ({
+          id_publicacion: p.id_publicacion,
+          id_usuario: idAdmin,
+          estado_anterior: p.estado,
+          estado_nuevo: 'SUSPENDIDA' as const,
+          observacion: 'Suspendida por la suspensión del comercio',
+        })),
+      });
+    }
+
+    // 3. Reservas pendientes → CANCELADA_COMERCIO, con aviso a cada consumidor
+    const pendientes = await tx.pedido.findMany({
+      where: {
+        estado: 'PENDIENTE_RETIRO',
+        publicacion: { producto: { establecimiento: { id_comercio: idComercio } } },
+      },
+      select: { id_pedido: true, id_usuario: true, publicacion: { select: { producto: { select: { titulo: true } } } } },
+    });
+    if (pendientes.length > 0) {
+      await tx.pedido.updateMany({
+        where: { id_pedido: { in: pendientes.map((p) => p.id_pedido) }, estado: 'PENDIENTE_RETIRO' },
+        data: { estado: 'CANCELADA_COMERCIO', motivo_cancelacion: 'El comercio fue suspendido por la administración' },
+      });
+      await tx.historialPedido.createMany({
+        data: pendientes.map((p) => ({
+          id_pedido: p.id_pedido,
+          id_usuario: idAdmin,
+          estado_anterior: 'PENDIENTE_RETIRO' as const,
+          estado_nuevo: 'CANCELADA_COMERCIO' as const,
+          observacion: 'Cancelada por la suspensión del comercio',
+        })),
+      });
+      await tx.notificacion.createMany({
+        data: pendientes.map((p) => ({
+          id_usuario: p.id_usuario,
+          id_pedido: p.id_pedido,
+          tipo: 'PEDIDO_CANCELADO_COMERCIO' as const,
+          titulo: 'Reserva cancelada',
+          mensaje: `Tu reserva de ${p.publicacion.producto.titulo} fue cancelada porque el comercio fue suspendido temporalmente.`,
+        })),
+      });
+    }
+
+    // 4. Aviso al representante
+    const comercio = await tx.comercio.findUnique({
+      where: { id_comercio: idComercio },
+      select: { id_representante: true, nombre_comercio: true },
+    });
+    if (comercio) {
+      await tx.notificacion.create({
+        data: {
+          id_usuario: comercio.id_representante,
+          tipo: 'COMERCIO_SUSPENDIDO',
+          titulo: 'Comercio suspendido',
+          mensaje:
+            `${comercio.nombre_comercio} fue suspendido y dejó de mostrarse en el catálogo. ` +
+            `Motivo: ${motivo}. Para solicitar la reactivación, comuníquese con la administración de Leftry.`,
+        },
+      });
+    }
+
+    return { publicaciones: publicaciones.map((p) => p.id_publicacion), reservas_canceladas: pendientes.length };
+  }
+
+  /** Después de confirmar la transacción: el catálogo en vivo retira las publicaciones suspendidas */
+  private retirarDelCatalogo(idsPublicaciones: string[]) {
+    for (const id of idsPublicaciones) {
+      this.eventos.emit(EVENTOS.STOCK_CAMBIADO, { id_publicacion: id });
+    }
   }
 }

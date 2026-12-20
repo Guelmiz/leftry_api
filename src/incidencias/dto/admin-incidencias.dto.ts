@@ -44,3 +44,19 @@ export class ResolverIncidenciaDto {
   @MaxLength(2000)
   notas_auditoria: string;
 }
+export class SuspenderComercioDto {
+  @ApiProperty({ example: 'Reportes reiterados de productos en mal estado verificados por la administración.' })
+  @IsString()
+  @MinLength(10, { message: 'Indique el motivo con al menos 10 caracteres' })
+  @MaxLength(500)
+  motivo: string;
+}
+
+/** Reactivación manual de un comercio suspendido (D5) */
+export class ReactivarComercioDto {
+  @ApiPropertyOptional({ example: 'El comercio presentó un plan de mejora de manipulación de alimentos.' })
+  @IsOptional()
+  @IsString()
+  @MaxLength(500)
+  motivo?: string;
+}
