@@ -1,7 +1,8 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Put, Query } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Post, Put, Query } from '@nestjs/common';
 import {
   ApiBearerAuth,
   ApiConflictResponse,
+  ApiCreatedResponse,
   ApiForbiddenResponse,
   ApiNotFoundResponse,
   ApiOkResponse,
@@ -12,11 +13,17 @@ import { Publico, Roles, UsuarioActual } from '../auth/auth.decorators';
 import type { JwtPayload } from '../auth/interfaces/jwt-payload.interface';
 import { ResenasService } from './resenas.service';
 import { GuardarResenaDto, ListarResenasQueryDto, ResponderResenaDto } from './dto/resenas.dto';
+import { ModeracionService } from './moderacion.service';
+import { ReportarResenaDto } from './dto/resenas.dto';
+
 
 @ApiTags('Reseñas')
 @Controller()
 export class ResenasController {
-  constructor(private readonly resenas: ResenasService) {}
+    constructor(
+    private readonly resenas: ResenasService,
+    private readonly moderacion: ModeracionService,
+  ) {}
 
   @Get('establecimientos/:idEstablecimiento/resenas')
   @Publico()
@@ -79,4 +86,18 @@ export class ResenasController {
   ) {
     return this.resenas.responder(id, usuario.sub, dto.respuesta);
   }
+  @Post('resenas/:id/reportes')
+  @Roles('CONSUMIDOR', 'REPRESENTANTE', 'ENCARGADO')
+  @ApiBearerAuth()
+  @ApiOperation({ summary: 'Reporta una reseña para que la administración la revise (HU-025)' })
+  @ApiCreatedResponse({ description: 'Reporte PENDIENTE' })
+  @ApiConflictResponse({ description: 'La reseña ya no está publicada o ya fue reportada por el usuario' })
+  reportar(
+    @Param('id', ParseUUIDPipe) id: string,
+    @UsuarioActual() usuario: JwtPayload,
+    @Body() dto: ReportarResenaDto,
+  ) {
+    return this.moderacion.reportar(id, usuario.sub, dto);
+  }
+  
 }
