@@ -15,6 +15,7 @@ import { ConsumidoresModule } from './consumidores/consumidores.module';
 import { NotificacionesModule } from './notificaciones/notificaciones.module';
 import { IncidenciasModule } from './incidencias/incidencias.module';
 import { ResenasModule } from './resenas/resenas.module';
+import { ArchivosModule } from './archivos/archivos.module';
 
 @Module({
   imports: [
@@ -33,7 +34,8 @@ import { ResenasModule } from './resenas/resenas.module';
     ConsumidoresModule,
     NotificacionesModule,
     IncidenciasModule,
-    ResenasModule
+    ResenasModule,
+    ArchivosModule
   ],
 })
 export class AppModule {}
