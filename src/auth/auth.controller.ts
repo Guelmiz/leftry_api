@@ -8,8 +8,10 @@ import {
   ApiOkResponse,
   ApiOperation,
   ApiTags,
+  ApiTooManyRequestsResponse,
   ApiUnauthorizedResponse,
 } from '@nestjs/swagger';
+import { Throttle } from '@nestjs/throttler';
 import type { Request } from 'express';
 import { AuthService } from './auth.service';
 import { Publico, UsuarioActual } from './auth.decorators';
@@ -21,12 +23,19 @@ import { RefreshDto } from './dto/refresh.dto';
 import { SolicitarRecuperacionDto } from './dto/solicitar-recuperacion.dto';
 import { RestablecerContrasenaDto } from './dto/restablecer-contrasena.dto';
 
+/** Endpoints sensibles a fuerza bruta: 5 intentos por minuto por IP */
+const LIMITE_AUTENTICACION = { default: { limit: 5, ttl: 60_000 } };
+/** El frontend renueva el token de forma automática: límite más holgado */
+const LIMITE_REFRESH = { default: { limit: 30, ttl: 60_000 } };
+
 @ApiTags('Autenticación')
+@ApiTooManyRequestsResponse({ description: 'Demasiadas solicitudes desde la misma IP' })
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
   @Publico()
+  @Throttle(LIMITE_AUTENTICACION)
   @Post('registro')
   @ApiOperation({ summary: 'Registro de consumidor final (HU-002)' })
   @ApiCreatedResponse({ description: 'Cuenta creada en estado PENDIENTE_ACTIVACION' })
@@ -37,6 +46,7 @@ export class AuthController {
   }
 
   @Publico()
+  @Throttle(LIMITE_AUTENTICACION)
   @Post('activar')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Activación de cuenta con el token del correo (HU-002)' })
@@ -47,6 +57,7 @@ export class AuthController {
   }
 
   @Publico()
+  @Throttle(LIMITE_AUTENTICACION)
   @Post('login')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Inicio de sesión (HU-003)' })
@@ -58,6 +69,7 @@ export class AuthController {
   }
 
   @Publico()
+  @Throttle(LIMITE_REFRESH)
   @Post('refresh')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Renueva el access token con el refresh token (HU-003)' })
@@ -65,7 +77,9 @@ export class AuthController {
   refrescar(@Body() dto: RefreshDto) {
     return this.auth.refrescar(dto.refresh_token);
   }
-    @Publico()
+
+  @Publico()
+  @Throttle(LIMITE_AUTENTICACION)
   @Post('recuperar')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Solicita el enlace de recuperación de contraseña (HU-006)' })
@@ -73,7 +87,9 @@ export class AuthController {
   solicitarRecuperacion(@Body() dto: SolicitarRecuperacionDto) {
     return this.auth.solicitarRecuperacion(dto.correo);
   }
+
   @Publico()
+  @Throttle(LIMITE_AUTENTICACION)
   @Post('restablecer')
   @HttpCode(HttpStatus.OK)
   @ApiOperation({ summary: 'Restablece la contraseña con el token del correo (HU-006)' })

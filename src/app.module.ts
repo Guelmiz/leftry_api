@@ -16,10 +16,14 @@ import { NotificacionesModule } from './notificaciones/notificaciones.module';
 import { IncidenciasModule } from './incidencias/incidencias.module';
 import { ResenasModule } from './resenas/resenas.module';
 import { ArchivosModule } from './archivos/archivos.module';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerModule } from '@nestjs/throttler';
+import { validarEntorno } from './config/validar-entorno';
+import { ThrottlerHttpGuard } from './common/guards/throttler-http.guard';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({ isGlobal: true }),
+        ConfigModule.forRoot({ isGlobal: true, validate: validarEntorno }),
     EventEmitterModule.forRoot(), // eventos internos del dominio (global)
     PrismaModule,
     MailModule,
@@ -35,7 +39,14 @@ import { ArchivosModule } from './archivos/archivos.module';
     NotificacionesModule,
     IncidenciasModule,
     ResenasModule,
-    ArchivosModule
+    ArchivosModule,
+    ThrottlerModule.forRoot({
+      throttlers: [{ name: 'default', ttl: 60_000, limit: 120 }], // 120 peticiones por minuto por IP
+      errorMessage: 'Demasiadas solicitudes. Intente de nuevo en un momento.',
+    }),
+
   ],
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerHttpGuard }],
 })
+
 export class AppModule {}
