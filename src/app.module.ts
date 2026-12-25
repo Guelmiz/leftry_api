@@ -20,6 +20,9 @@ import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { validarEntorno } from './config/validar-entorno';
 import { ThrottlerHttpGuard } from './common/guards/throttler-http.guard';
+import { ScheduleModule } from '@nestjs/schedule';
+import { TareasModule } from './tareas/tareas.module';
+
 
 @Module({
   imports: [
@@ -44,6 +47,8 @@ import { ThrottlerHttpGuard } from './common/guards/throttler-http.guard';
       throttlers: [{ name: 'default', ttl: 60_000, limit: 120 }], // 120 peticiones por minuto por IP
       errorMessage: 'Demasiadas solicitudes. Intente de nuevo en un momento.',
     }),
+    ScheduleModule.forRoot(),
+    TareasModule
 
   ],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerHttpGuard }],

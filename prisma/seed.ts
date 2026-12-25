@@ -2,6 +2,8 @@ import 'dotenv/config';
 import { hash } from 'bcryptjs';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { PrismaClient } from '../src/generated/prisma/client';
+import { randomBytes } from 'node:crypto';
+import { SISTEMA_EMAIL } from '../src/common/utils/sistema';
 
 const prisma = new PrismaClient({
   adapter: new PrismaPg({ connectionString: process.env.DATABASE_URL! }),
@@ -104,6 +106,30 @@ async function main() {
   }
 
   console.log('Seed completado.');
+
+
+    // Usuario técnico: autor de los cambios automáticos (HU-011). No puede iniciar sesión:
+  // cuenta SUSPENDIDA y contraseña aleatoria que nadie conoce.
+  const sistema = await prisma.usuario.findUnique({ where: { correo: SISTEMA_EMAIL } });
+  if (!sistema) {
+    await prisma.persona.create({
+      data: {
+        nombre_completo: 'Sistema Leftry',
+        telefono: '00000000',
+        usuario: {
+          create: {
+            correo: SISTEMA_EMAIL,
+            contrasena_hash: await hash(randomBytes(32).toString('hex'), 12),
+            rol: 'ADMIN',
+            estado_cuenta: 'SUSPENDIDA',
+            acepto_terminos_at: new Date(),
+            version_terminos: '1.0',
+          },
+        },
+      },
+    });
+    console.log('Usuario técnico del sistema creado');
+  }
 }
 
 main()
